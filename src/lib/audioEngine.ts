@@ -5,12 +5,16 @@ import { MOOD_MAP } from './moods';
 import { resolveArchiveStream } from './musicProviders';
 
 /**
- * Dual-deck audio engine for the hymn lab:
- * - Deck A / Deck B HTML5 Audio nodes routed through Web Audio GainNodes for real crossfade & gapless handoff
- * - Built-in procedural Web Audio synthesizer for starter mood soundscapes (zero external MP3s, instant play)
- * - Shared AnalyserNode driving the minimal concentric-ring visualizer
- * - Integrated AmbientSynthEngine (Rain, Vinyl, Wind, Thunder, Warm Drone)
- * - Native Media Session API for Android/iOS lock-screen & background controls
+ * Mobile-first Dual-Deck Audio Engine for the hymn lab:
+ * - Native HTML5 <audio> decks connect directly to OS audio output (NEVER hijacked into
+ *   Web Audio createMediaElementSource), ensuring reliable background & lock-screen
+ *   playback on both iOS Safari/PWA and Android Chrome/PWA.
+ * - Sets navigator.audioSession.type = 'playback' (iOS 17+) for lock-screen & mute-switch continuity.
+ * - Native <audio> 'ended' / 'timeupdate' / 'play' / 'pause' events drive auto-next and
+ *   Media Session updates even when requestAnimationFrame is suspended while locked.
+ * - Silent looping WAV keep-alive element keeps the OS lock-screen session alive during
+ *   procedural Web Audio starter mood synths.
+ * - AmbientSynthEngine layers Rain, Vinyl, Wind, Thunder, and Warm Drone via Web Audio.
  */
 
 export interface EngineSnapshot {
@@ -31,21 +35,60 @@ interface SynthSession {
 
 interface Deck {
   audio: HTMLAudioElement;
-  gain: GainNode;
-  source: MediaElementAudioSourceNode | null;
   objectUrl: string | null;
   trackId: string | null;
+  level: number; // 0..1 logical crossfade level
+  fadeTimer: number | null;
+}
+
+/** Generate a tiny ~0.5s silent PCM WAV data URL for iOS/Android synth keep-alive. */
+function createSilentWavUrl(): string {
+  const sampleRate = 8000;
+  const numSamples = 4000;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  const blob = new Blob([buffer], { type: 'audio/wav' });
+  return URL.createObjectURL(blob);
+}
+
+function enablePlaybackAudioSession() {
+  try {
+    const nav = navigator as unknown as { audioSession?: { type: string } };
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback';
+    }
+  } catch {
+    // Not supported on this browser — safe to ignore
+  }
 }
 
 export class HymnAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private fadeGain: GainNode | null = null; // For sleep-timer smooth fade-out
+  private fadeGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
-  private decks: [Deck, Deck] | null = null;
+  private decks: [Deck, Deck];
   private activeDeckIndex: 0 | 1 = 0;
   private synth: SynthSession | null = null;
+  private keepAliveAudio: HTMLAudioElement | null = null;
+  private keepAliveUrl: string | null = null;
   private ambient = new AmbientSynthEngine();
 
   private currentTrack: Track | null = null;
@@ -53,11 +96,14 @@ export class HymnAudioEngine {
   private buffering = false;
   private lastError: string | null = null;
   private volume = 0.85;
+  private sleepMultiplier = 1;
+  private sleepFadeTimer: number | null = null;
   private crossfadeSec = 3;
   private gapless = true;
   private crossfading = false;
   private ambientLevels: AmbientLevels = { ...ZERO_AMBIENT };
   private tickHandle: number | null = null;
+  private bgTimerHandle: number | null = null;
   private onUpdate: ((snap: EngineSnapshot) => void) | null = null;
   private onTrackEnded: (() => void) | null = null;
   private onRemoteAction: ((action: 'play' | 'pause' | 'prev' | 'next' | 'seek', value?: number) => void) | null = null;
@@ -65,6 +111,19 @@ export class HymnAudioEngine {
   private hasTriggeredAutoNext = false;
   private loadToken = 0;
   private muted = false;
+  private mediaSessionRegistered = false;
+
+  constructor() {
+    this.decks = [this.createDeck(0), this.createDeck(1)];
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (this.playing) {
+          this.syncMediaSessionPlaybackState();
+          this.emitState();
+        }
+      });
+    }
+  }
 
   setCallbacks(opts: {
     onUpdate: (snap: EngineSnapshot) => void;
@@ -76,17 +135,21 @@ export class HymnAudioEngine {
     this.onTrackEnded = opts.onTrackEnded;
     this.onRemoteAction = opts.onMediaAction ?? null;
     this.onTrackResolved = opts.onTrackResolved ?? null;
+    this.registerMediaSessionHandlers();
   }
 
   private ensureContext(): AudioContext {
+    enablePlaybackAudioSession();
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
 
       this.fadeGain = this.ctx.createGain();
-      this.fadeGain.gain.value = 1;
+      this.fadeGain.gain.value = this.sleepMultiplier;
 
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 256;
@@ -100,9 +163,6 @@ export class HymnAudioEngine {
       this.ambient.attach(this.ctx, this.fadeGain);
       this.ambient.setLevels(this.ambientLevels);
       this.ambient.setMuted(this.muted);
-
-      this.decks = [this.createDeck(this.ctx, this.masterGain), this.createDeck(this.ctx, this.masterGain)];
-      this.registerMediaSessionHandlers();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -110,22 +170,152 @@ export class HymnAudioEngine {
     return this.ctx;
   }
 
-  private createDeck(ctx: AudioContext, dest: AudioNode): Deck {
+  private createDeck(index: 0 | 1): Deck {
     const audio = new Audio();
-    audio.crossOrigin = 'anonymous';
+    // NO crossOrigin='anonymous' and NO createMediaElementSource() so Android/iOS
+    // keep streaming natively when the screen locks or app moves to background.
     audio.preload = 'auto';
     audio.setAttribute('playsinline', '');
-    const gain = ctx.createGain();
-    gain.gain.value = 0;
-    let source: MediaElementAudioSourceNode | null = null;
+    audio.setAttribute('webkit-playsinline', '');
+
+    const deck: Deck = {
+      audio,
+      objectUrl: null,
+      trackId: null,
+      level: 0,
+      fadeTimer: null,
+    };
+
+    const isActive = () => this.activeDeckIndex === index && this.isNativeTrack(this.currentTrack);
+
+    audio.addEventListener('play', () => {
+      if (!isActive()) return;
+      this.playing = true;
+      this.syncMediaSessionPlaybackState();
+      this.emitState();
+    });
+
+    audio.addEventListener('playing', () => {
+      if (!isActive()) return;
+      this.playing = true;
+      this.buffering = false;
+      this.syncMediaSessionPlaybackState();
+      this.emitState();
+    });
+
+    audio.addEventListener('pause', () => {
+      if (!isActive()) return;
+      // Ignore pause fired right as track ends or during deck swap
+      if (audio.ended || this.hasTriggeredAutoNext) return;
+      this.playing = false;
+      this.syncMediaSessionPlaybackState();
+      this.emitState();
+    });
+
+    audio.addEventListener('waiting', () => {
+      if (!isActive()) return;
+      this.buffering = true;
+      this.emitState();
+    });
+
+    audio.addEventListener('timeupdate', () => {
+      if (!isActive()) return;
+      this.checkAutoAdvance();
+      this.updatePositionState();
+      if (document.hidden) {
+        this.emitState();
+      }
+    });
+
+    audio.addEventListener('ended', () => {
+      if (!isActive()) return;
+      if (!this.hasTriggeredAutoNext) {
+        this.hasTriggeredAutoNext = true;
+        this.onTrackEnded?.();
+      }
+    });
+
+    audio.addEventListener('error', () => {
+      if (!isActive()) return;
+      if (!audio.src) return;
+      this.lastError = 'Could not load this audio stream right now. Try another track or check your connection.';
+      this.buffering = false;
+      this.playing = false;
+      this.syncMediaSessionPlaybackState();
+      this.emitState();
+    });
+
+    return deck;
+  }
+
+  private isNativeTrack(track: Track | null): boolean {
+    return Boolean(track && track.sourceType !== 'starter' && track.sourceType !== 'metadata-only');
+  }
+
+  private applyDeckVolume(deck: Deck) {
     try {
-      source = ctx.createMediaElementSource(audio);
-      source.connect(gain);
-      gain.connect(dest);
+      const target = this.muted ? 0 : Math.max(0, Math.min(1, deck.level * this.volume * this.sleepMultiplier));
+      deck.audio.volume = target;
     } catch {
-      // Fallback if browser restricts MediaElementSource
+      // iOS Safari treats HTMLAudioElement.volume as read-only (hardware controlled)
     }
-    return { audio, gain, source, objectUrl: null, trackId: null };
+  }
+
+  private rampDeckLevel(deck: Deck, toLevel: number, durationSec: number, onComplete?: () => void) {
+    if (deck.fadeTimer !== null) {
+      window.clearInterval(deck.fadeTimer);
+      deck.fadeTimer = null;
+    }
+    const clampedTo = Math.max(0, Math.min(1, toLevel));
+    if (durationSec <= 0.08) {
+      deck.level = clampedTo;
+      this.applyDeckVolume(deck);
+      onComplete?.();
+      return;
+    }
+    const startLevel = deck.level;
+    const startMs = performance.now();
+    const totalMs = durationSec * 1000;
+    deck.fadeTimer = window.setInterval(() => {
+      const progress = Math.min(1, (performance.now() - startMs) / totalMs);
+      deck.level = startLevel + (clampedTo - startLevel) * progress;
+      this.applyDeckVolume(deck);
+      if (progress >= 1) {
+        if (deck.fadeTimer !== null) {
+          window.clearInterval(deck.fadeTimer);
+          deck.fadeTimer = null;
+        }
+        onComplete?.();
+      }
+    }, 50);
+  }
+
+  private startKeepAlive() {
+    try {
+      if (!this.keepAliveAudio) {
+        this.keepAliveUrl = createSilentWavUrl();
+        const a = new Audio(this.keepAliveUrl);
+        a.loop = true;
+        a.preload = 'auto';
+        a.setAttribute('playsinline', '');
+        a.setAttribute('webkit-playsinline', '');
+        a.volume = 0.01;
+        this.keepAliveAudio = a;
+      }
+      this.keepAliveAudio.play().catch(() => {});
+    } catch {
+      // Safe to ignore
+    }
+  }
+
+  private stopKeepAlive() {
+    if (this.keepAliveAudio) {
+      try {
+        this.keepAliveAudio.pause();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private cleanupDeckUrl(deck: Deck) {
@@ -136,30 +326,49 @@ export class HymnAudioEngine {
   }
 
   private registerMediaSessionHandlers() {
+    if (this.mediaSessionRegistered || !('mediaSession' in navigator)) return;
+    this.mediaSessionRegistered = true;
+    const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch {
+        // Unsupported action on older mobile browsers
+      }
+    };
+    setHandler('play', () => {
+      if (this.onRemoteAction) this.onRemoteAction('play');
+      else this.resume();
+    });
+    setHandler('pause', () => {
+      if (this.onRemoteAction) this.onRemoteAction('pause');
+      else this.pause();
+    });
+    setHandler('previoustrack', () => this.onRemoteAction?.('prev'));
+    setHandler('nexttrack', () => this.onRemoteAction?.('next'));
+    setHandler('seekbackward', (details) => {
+      const target = Math.max(0, this.getCurrentTime() - (details.seekOffset ?? 10));
+      if (this.onRemoteAction) this.onRemoteAction('seek', target);
+      else this.seek(target);
+    });
+    setHandler('seekforward', (details) => {
+      const target = this.getCurrentTime() + (details.seekOffset ?? 10);
+      if (this.onRemoteAction) this.onRemoteAction('seek', target);
+      else this.seek(target);
+    });
+    setHandler('seekto', (details) => {
+      if (typeof details.seekTime === 'number') {
+        if (this.onRemoteAction) this.onRemoteAction('seek', details.seekTime);
+        else this.seek(details.seekTime);
+      }
+    });
+  }
+
+  private syncMediaSessionPlaybackState() {
     if (!('mediaSession' in navigator)) return;
     try {
-      navigator.mediaSession.setActionHandler('play', () => {
-        if (this.onRemoteAction) this.onRemoteAction('play');
-        else this.resume();
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        if (this.onRemoteAction) this.onRemoteAction('pause');
-        else this.pause();
-      });
-      navigator.mediaSession.setActionHandler('previoustrack', () => {
-        this.onRemoteAction?.('prev');
-      });
-      navigator.mediaSession.setActionHandler('nexttrack', () => {
-        this.onRemoteAction?.('next');
-      });
-      navigator.mediaSession.setActionHandler('seekto', (details) => {
-        if (typeof details.seekTime === 'number') {
-          if (this.onRemoteAction) this.onRemoteAction('seek', details.seekTime);
-          else this.seek(details.seekTime);
-        }
-      });
+      navigator.mediaSession.playbackState = this.playing ? 'playing' : 'paused';
     } catch {
-      // Ignore unsupported handlers on older mobile browsers
+      // ignore
     }
   }
 
@@ -180,53 +389,17 @@ export class HymnAudioEngine {
               { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
             ],
       });
-      navigator.mediaSession.playbackState = this.playing ? 'playing' : 'paused';
+      this.syncMediaSessionPlaybackState();
     } catch {
-      // Ignore
+      // ignore
     }
   }
 
-  private startLoop() {
-    if (this.tickHandle !== null) return;
-    const step = () => {
-      this.emitState();
-      this.tickHandle = window.requestAnimationFrame(step);
-    };
-    this.tickHandle = window.requestAnimationFrame(step);
-  }
-
-  private stopLoop() {
-    if (this.tickHandle !== null) {
-      window.cancelAnimationFrame(this.tickHandle);
-      this.tickHandle = null;
-    }
-  }
-
-  private emitState() {
-    if (!this.onUpdate) return;
-    const time = this.getCurrentTime();
+  private updatePositionState() {
+    if (!('mediaSession' in navigator)) return;
     const duration = this.getDuration();
-
-    if (
-      this.playing &&
-      duration > 4 &&
-      !this.hasTriggeredAutoNext &&
-      this.currentTrack
-    ) {
-      const leadSec = this.crossfadeSec > 0 ? Math.min(this.crossfadeSec, Math.max(0.5, duration * 0.15)) : this.gapless ? 0.18 : 0;
-      if (leadSec > 0 && duration - time <= leadSec) {
-        this.hasTriggeredAutoNext = true;
-        this.onTrackEnded?.();
-        return;
-      }
-      if (time >= duration - 0.05) {
-        this.hasTriggeredAutoNext = true;
-        this.onTrackEnded?.();
-        return;
-      }
-    }
-
-    if ('mediaSession' in navigator && duration > 0 && Number.isFinite(duration)) {
+    const time = this.getCurrentTime();
+    if (duration > 0 && Number.isFinite(duration)) {
       try {
         navigator.mediaSession.setPositionState({
           duration,
@@ -234,13 +407,76 @@ export class HymnAudioEngine {
           position: Math.min(Math.max(0, time), duration),
         });
       } catch {
-        // Safe to ignore invalid states
+        // ignore invalid state
       }
     }
+  }
+
+  private startLoop() {
+    if (this.tickHandle === null) {
+      const step = () => {
+        this.emitState();
+        this.tickHandle = window.requestAnimationFrame(step);
+      };
+      this.tickHandle = window.requestAnimationFrame(step);
+    }
+    if (this.bgTimerHandle === null) {
+      // Keeps starter mood synths advancing even when screen locks & rAF freezes
+      this.bgTimerHandle = window.setInterval(() => {
+        if (this.playing && document.hidden && !this.isNativeTrack(this.currentTrack)) {
+          this.checkAutoAdvance();
+          this.updatePositionState();
+        }
+      }, 500);
+    }
+  }
+
+  private stopLoop() {
+    if (this.tickHandle !== null) {
+      window.cancelAnimationFrame(this.tickHandle);
+      this.tickHandle = null;
+    }
+    if (this.bgTimerHandle !== null) {
+      window.clearInterval(this.bgTimerHandle);
+      this.bgTimerHandle = null;
+    }
+  }
+
+  private checkAutoAdvance(): boolean {
+    if (!this.playing || !this.currentTrack || this.hasTriggeredAutoNext) return false;
+    const duration = this.getDuration();
+    const time = this.getCurrentTime();
+    if (duration <= 4) return false;
+
+    // Only trigger early crossfade lead when tab is visible; when locked let native 'ended' trigger cleanly
+    const leadSec =
+      !document.hidden && this.crossfadeSec > 0
+        ? Math.min(this.crossfadeSec, Math.max(0.5, duration * 0.15))
+        : !document.hidden && this.gapless
+          ? 0.18
+          : 0;
+
+    if (leadSec > 0 && duration - time <= leadSec) {
+      this.hasTriggeredAutoNext = true;
+      this.onTrackEnded?.();
+      return true;
+    }
+    if (time >= duration - 0.15 && !this.isNativeTrack(this.currentTrack)) {
+      this.hasTriggeredAutoNext = true;
+      this.onTrackEnded?.();
+      return true;
+    }
+    return false;
+  }
+
+  private emitState() {
+    if (!this.onUpdate) return;
+    if (this.checkAutoAdvance()) return;
+    this.updatePositionState();
 
     this.onUpdate({
-      currentTime: time,
-      duration,
+      currentTime: this.getCurrentTime(),
+      duration: this.getDuration(),
       isPlaying: this.playing,
       isBuffering: this.buffering,
       error: this.lastError,
@@ -250,6 +486,7 @@ export class HymnAudioEngine {
   private startStarterSynth(moodId: MoodId, startOffsetSec = 0) {
     const ctx = this.ensureContext();
     this.stopSynth();
+    this.startKeepAlive();
 
     const mood = MOOD_MAP[moodId] ?? MOOD_MAP.calm;
     const gain = ctx.createGain();
@@ -262,7 +499,6 @@ export class HymnAudioEngine {
     masterFilter.Q.value = 0.7;
     masterFilter.connect(gain);
 
-    // Subtle slow filter breathing LFO
     const filterLfo = ctx.createOscillator();
     const filterLfoGain = ctx.createGain();
     filterLfo.type = 'sine';
@@ -271,7 +507,6 @@ export class HymnAudioEngine {
     filterLfo.connect(filterLfoGain).connect(masterFilter.frequency);
     filterLfo.start();
 
-    // Lush slow-evolving chord pad voices
     const oscs: OscillatorNode[] = [];
     const subGains: GainNode[] = [];
     mood.baseChordHz.forEach((hz, idx) => {
@@ -288,7 +523,6 @@ export class HymnAudioEngine {
       subGains.push(voiceGain);
     });
 
-    // Gentle melodic chime interval pulsing softly on the mood's tempo
     const beatMs = Math.max(2200, Math.round((60 / mood.defaultBpm) * 4000));
     let stepIdx = 0;
     const chimeTimer = window.setInterval(() => {
@@ -353,7 +587,7 @@ export class HymnAudioEngine {
 
   async playTrack(track: Track, startAtSec = 0, useCrossfade = true) {
     const token = ++this.loadToken;
-    this.ensureContext();
+    enablePlaybackAudioSession();
     this.hasTriggeredAutoNext = false;
     this.lastError = null;
     this.buffering = true;
@@ -362,24 +596,23 @@ export class HymnAudioEngine {
     this.updateMediaSessionMetadata(track);
     this.emitState();
 
-    const xf = useCrossfade && this.crossfadeSec > 0 && this.playing ? this.crossfadeSec : 0.2;
+    const xf = !document.hidden && useCrossfade && this.crossfadeSec > 0 && this.playing ? this.crossfadeSec : 0.15;
 
-    // 1. Metadata-only imported tracks play using their mood's synthesized atmosphere
-    //    so users can immediately hear the mood of imported Spotify/Apple playlists.
+    // 1. Starter & metadata-only moods play synthesized atmosphere + silent keep-alive audio
     if (track.sourceType === 'starter' || track.sourceType === 'metadata-only') {
-      if (this.decks) {
-        const currentDeck = this.decks[this.activeDeckIndex];
-        this.fadeOutDeck(currentDeck, xf);
-      }
+      const currentDeck = this.decks[this.activeDeckIndex];
+      this.fadeOutDeck(currentDeck, xf);
       this.startStarterSynth((track.starterSynthId as MoodId) || track.mood, startAtSec);
       this.playing = true;
       this.buffering = false;
+      this.syncMediaSessionPlaybackState();
       this.startLoop();
       this.emitState();
       return;
     }
 
-    // 2. Real audio file (local IndexedDB blob or direct HTTPS URL)
+    // 2. Native HTML5 <audio> track (Audius, hearthis.at, Open Archive, local upload, direct URL)
+    this.stopKeepAlive();
     let srcUrl = track.audioUrl ?? '';
     let objectUrl: string | null = null;
 
@@ -424,7 +657,6 @@ export class HymnAudioEngine {
     }
 
     if (!srcUrl) {
-      // Fallback smoothly to mood atmosphere if stream URL missing
       this.startStarterSynth(track.mood, startAtSec);
       this.playing = true;
       this.buffering = false;
@@ -433,15 +665,15 @@ export class HymnAudioEngine {
       return;
     }
 
-    if (!this.decks || !this.ctx) return;
-
     const prevDeck = this.decks[this.activeDeckIndex];
-    const nextIndex: 0 | 1 = this.activeDeckIndex === 0 ? 1 : 0;
+    // On mobile lock-screen / background, reuse the already-blessed active <audio> element
+    // so iOS Safari and Android Chrome keep auto-next playback unlocked across songs.
+    const reuseActiveDeck = document.hidden && Boolean(prevDeck.trackId);
+    const nextIndex: 0 | 1 = reuseActiveDeck ? this.activeDeckIndex : this.activeDeckIndex === 0 ? 1 : 0;
     const nextDeck = this.decks[nextIndex];
 
-    // Fade out any running synth & previous deck
     if (this.synth) this.stopSynth(xf);
-    if (prevDeck.trackId && !prevDeck.audio.paused) {
+    if (!reuseActiveDeck && prevDeck.trackId && !prevDeck.audio.paused) {
       this.fadeOutDeck(prevDeck, xf);
     }
 
@@ -449,71 +681,91 @@ export class HymnAudioEngine {
     nextDeck.objectUrl = objectUrl;
     nextDeck.trackId = track.id;
     nextDeck.audio.src = srcUrl;
-    nextDeck.audio.currentTime = Math.max(0, startAtSec);
-    nextDeck.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-    nextDeck.gain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+    nextDeck.level = xf > 0.25 ? 0.05 : 1;
+    this.applyDeckVolume(nextDeck);
+
+    // Switch active index BEFORE play() so native events map cleanly
+    this.activeDeckIndex = nextIndex;
+
+    if (startAtSec > 0.2) {
+      const onMeta = () => {
+        try {
+          nextDeck.audio.currentTime = Math.max(0, startAtSec);
+        } catch {
+          // ignore
+        }
+        nextDeck.audio.removeEventListener('loadedmetadata', onMeta);
+      };
+      nextDeck.audio.addEventListener('loadedmetadata', onMeta);
+    }
 
     try {
       await nextDeck.audio.play();
       if (token !== this.loadToken) return;
-      this.activeDeckIndex = nextIndex;
-      this.crossfading = true;
-      nextDeck.gain.gain.linearRampToValueAtTime(1, this.ctx.currentTime + Math.max(0.15, xf));
-      window.setTimeout(() => {
+      this.crossfading = xf > 0.25;
+      this.rampDeckLevel(nextDeck, 1, Math.max(0.1, xf), () => {
         this.crossfading = false;
-      }, Math.ceil(xf * 1000) + 100);
+      });
       this.playing = true;
       this.buffering = false;
+      this.syncMediaSessionPlaybackState();
       this.startLoop();
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       this.emitState();
     } catch {
       if (token !== this.loadToken) return;
-      this.lastError = 'Browser blocked playback or the audio stream URL could not be loaded (CORS/offline).';
+      this.lastError = 'Tap Play again or check your connection — browser paused audio startup.';
       this.buffering = false;
       this.playing = false;
+      this.syncMediaSessionPlaybackState();
       this.emitState();
     }
   }
 
   private fadeOutDeck(deck: Deck, fadeSec: number) {
-    if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    try {
-      deck.gain.gain.cancelScheduledValues(now);
-      deck.gain.gain.setValueAtTime(Math.max(0.0001, deck.gain.gain.value), now);
-      deck.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
-    } catch {
-      // ignore
-    }
-    window.setTimeout(() => {
+    if (!deck.trackId && deck.audio.paused) return;
+    if (document.hidden || fadeSec <= 0.1) {
       deck.audio.pause();
-      deck.audio.currentTime = 0;
-    }, Math.ceil(fadeSec * 1000) + 80);
+      try {
+        deck.audio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      deck.level = 0;
+      return;
+    }
+    this.rampDeckLevel(deck, 0, fadeSec, () => {
+      deck.audio.pause();
+      try {
+        deck.audio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    });
   }
 
   pause() {
     this.playing = false;
+    this.stopKeepAlive();
     if (this.synth && !this.synth.paused && this.ctx) {
       this.synth.offsetSec = this.getCurrentTime();
       this.synth.paused = true;
       this.synth.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.12);
     }
-    if (this.decks) {
-      this.decks[this.activeDeckIndex].audio.pause();
-    }
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    this.decks[this.activeDeckIndex].audio.pause();
+    this.syncMediaSessionPlaybackState();
     this.emitState();
   }
 
   resume() {
     if (!this.currentTrack) return;
-    this.ensureContext();
+    enablePlaybackAudioSession();
     this.restoreSleepFade();
     this.playing = true;
     this.hasTriggeredAutoNext = false;
 
-    if (this.currentTrack.sourceType === 'starter' || this.currentTrack.sourceType === 'metadata-only') {
+    if (!this.isNativeTrack(this.currentTrack)) {
+      this.ensureContext();
+      this.startKeepAlive();
       if (this.synth && this.ctx) {
         this.synth.startTimeMs = performance.now();
         this.synth.paused = false;
@@ -522,22 +774,22 @@ export class HymnAudioEngine {
         this.startStarterSynth(this.currentTrack.mood, this.getCurrentTime());
       }
       this.startLoop();
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+      this.syncMediaSessionPlaybackState();
       this.emitState();
       return;
     }
 
-    if (this.decks && this.ctx) {
-      const deck = this.decks[this.activeDeckIndex];
-      deck.gain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.1);
-      deck.audio.play().catch(() => {
-        this.playing = false;
-        this.lastError = 'Tap Play again to resume audio.';
-        this.emitState();
-      });
-    }
+    const deck = this.decks[this.activeDeckIndex];
+    deck.level = 1;
+    this.applyDeckVolume(deck);
+    deck.audio.play().catch(() => {
+      this.playing = false;
+      this.lastError = 'Tap Play again to resume audio.';
+      this.syncMediaSessionPlaybackState();
+      this.emitState();
+    });
     this.startLoop();
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+    this.syncMediaSessionPlaybackState();
     this.emitState();
   }
 
@@ -550,7 +802,7 @@ export class HymnAudioEngine {
       this.synth.offsetSec = clamped;
       this.synth.startTimeMs = performance.now();
     }
-    if (this.decks && this.currentTrack && (this.currentTrack.sourceType === 'local' || this.currentTrack.sourceType === 'url')) {
+    if (this.isNativeTrack(this.currentTrack)) {
       const deck = this.decks[this.activeDeckIndex];
       try {
         deck.audio.currentTime = clamped;
@@ -558,33 +810,29 @@ export class HymnAudioEngine {
         // ignore if metadata not yet loaded
       }
     }
+    this.updatePositionState();
     this.emitState();
   }
 
   getCurrentTime(): number {
     if (!this.currentTrack) return 0;
-    if (this.currentTrack.sourceType === 'starter' || this.currentTrack.sourceType === 'metadata-only') {
+    if (!this.isNativeTrack(this.currentTrack)) {
       if (!this.synth) return 0;
       if (this.synth.paused) return this.synth.offsetSec;
       const elapsed = (performance.now() - this.synth.startTimeMs) / 1000;
       return this.synth.offsetSec + elapsed;
     }
-    if (this.decks) {
-      const t = this.decks[this.activeDeckIndex].audio.currentTime;
-      return Number.isFinite(t) ? t : 0;
-    }
-    return 0;
+    const t = this.decks[this.activeDeckIndex].audio.currentTime;
+    return Number.isFinite(t) ? t : 0;
   }
 
   getDuration(): number {
     if (!this.currentTrack) return 0;
-    if (this.currentTrack.sourceType === 'starter' || this.currentTrack.sourceType === 'metadata-only') {
+    if (!this.isNativeTrack(this.currentTrack)) {
       return this.currentTrack.duration || 210;
     }
-    if (this.decks) {
-      const d = this.decks[this.activeDeckIndex].audio.duration;
-      if (Number.isFinite(d) && d > 0) return d;
-    }
+    const d = this.decks[this.activeDeckIndex].audio.duration;
+    if (Number.isFinite(d) && d > 0) return d;
     return this.currentTrack.duration || 0;
   }
 
@@ -593,6 +841,7 @@ export class HymnAudioEngine {
     if (this.masterGain && this.ctx && !this.muted) {
       this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.04);
     }
+    this.decks.forEach((d) => this.applyDeckVolume(d));
   }
 
   setMuted(muted: boolean) {
@@ -600,6 +849,7 @@ export class HymnAudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.04);
     }
+    this.decks.forEach((d) => this.applyDeckVolume(d));
     this.ambient.setMuted(muted);
   }
 
@@ -620,23 +870,41 @@ export class HymnAudioEngine {
     this.ambient.setLevels(this.ambientLevels);
   }
 
-  /** Smoothly fade master output to silence for sleep timer completion. */
+  /** Smoothly fade master output (both Web Audio + native HTML5 decks) for sleep timer. */
   fadeOutForSleep(durationSec = 8) {
-    if (!this.fadeGain || !this.ctx) {
-      this.pause();
-      return;
+    if (this.fadeGain && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.fadeGain.gain.cancelScheduledValues(now);
+      this.fadeGain.gain.setValueAtTime(this.fadeGain.gain.value, now);
+      this.fadeGain.gain.linearRampToValueAtTime(0.0001, now + durationSec);
     }
-    const now = this.ctx.currentTime;
-    this.fadeGain.gain.cancelScheduledValues(now);
-    this.fadeGain.gain.setValueAtTime(this.fadeGain.gain.value, now);
-    this.fadeGain.gain.linearRampToValueAtTime(0.0001, now + durationSec);
-    window.setTimeout(() => {
-      this.pause();
-      this.restoreSleepFade();
-    }, durationSec * 1000 + 80);
+    if (this.sleepFadeTimer !== null) {
+      window.clearInterval(this.sleepFadeTimer);
+    }
+    const startMs = performance.now();
+    const totalMs = Math.max(500, durationSec * 1000);
+    this.sleepFadeTimer = window.setInterval(() => {
+      const progress = Math.min(1, (performance.now() - startMs) / totalMs);
+      this.sleepMultiplier = Math.max(0, 1 - progress);
+      this.applyDeckVolume(this.decks[this.activeDeckIndex]);
+      if (progress >= 1) {
+        if (this.sleepFadeTimer !== null) {
+          window.clearInterval(this.sleepFadeTimer);
+          this.sleepFadeTimer = null;
+        }
+        this.pause();
+        this.restoreSleepFade();
+      }
+    }, 100);
   }
 
   restoreSleepFade() {
+    if (this.sleepFadeTimer !== null) {
+      window.clearInterval(this.sleepFadeTimer);
+      this.sleepFadeTimer = null;
+    }
+    this.sleepMultiplier = 1;
+    this.applyDeckVolume(this.decks[this.activeDeckIndex]);
     if (this.fadeGain && this.ctx) {
       this.fadeGain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.fadeGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.2);
@@ -645,7 +913,9 @@ export class HymnAudioEngine {
 
   /** Returns normalized frequency energy & 32-band array for the concentric visualizer. */
   sampleSpectrum(): { energy: number; bands: number[] } {
-    if (!this.analyser || !this.freqData || (!this.playing && !Object.values(this.ambientLevels).some((v) => v > 0.05))) {
+    const anyAmbient = Object.values(this.ambientLevels).some((v) => v > 0.05);
+    const hasWebAudioSignal = !this.isNativeTrack(this.currentTrack) || anyAmbient;
+    if (!this.analyser || !this.freqData || (!this.playing && !anyAmbient) || !hasWebAudioSignal) {
       return { energy: 0, bands: new Array(32).fill(0) };
     }
     this.analyser.getByteFrequencyData(this.freqData);
@@ -671,13 +941,21 @@ export class HymnAudioEngine {
   dispose() {
     this.stopLoop();
     this.stopSynth(0.05);
-    this.ambient.dispose();
-    if (this.decks) {
-      this.decks.forEach((d) => {
-        d.audio.pause();
-        this.cleanupDeckUrl(d);
-      });
+    this.stopKeepAlive();
+    if (this.keepAliveUrl) {
+      URL.revokeObjectURL(this.keepAliveUrl);
+      this.keepAliveUrl = null;
     }
+    if (this.sleepFadeTimer !== null) {
+      window.clearInterval(this.sleepFadeTimer);
+      this.sleepFadeTimer = null;
+    }
+    this.ambient.dispose();
+    this.decks.forEach((d) => {
+      if (d.fadeTimer !== null) window.clearInterval(d.fadeTimer);
+      d.audio.pause();
+      this.cleanupDeckUrl(d);
+    });
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;

@@ -42,7 +42,7 @@ export function ConcentricVisualizer({ accentHex, isPlaying, size = 280, artwork
       const cy = size / 2;
 
       const { energy, bands } = audioEngine.sampleSpectrum();
-      const target = isPlaying ? Math.max(0.08, energy) : 0.02;
+      const target = isPlaying ? Math.max(0.14, energy) : 0.02;
       smoothedEnergy += (target - smoothedEnergy) * 0.14;
       phase += reduceMotion ? 0 : isPlaying ? 0.012 : 0.003;
 
@@ -56,7 +56,12 @@ export function ConcentricVisualizer({ accentHex, isPlaying, size = 280, artwork
       // Concentric broken-arc grooves mirroring the logo's vinyl note geometry
       const ringCount = 5;
       for (let i = 0; i < ringCount; i++) {
-        const bandVal = bands[Math.min(bands.length - 1, i * 4 + 2)] ?? 0;
+        const rawBand = bands[Math.min(bands.length - 1, i * 4 + 2)] ?? 0;
+        const syntheticPulse =
+          isPlaying && energy < 0.01
+            ? (Math.sin(phase * (3.2 + i * 0.9) + i * 1.3) * 0.5 + 0.5) * 0.24
+            : 0;
+        const bandVal = Math.max(rawBand, syntheticPulse);
         const baseRadius = size * (0.21 + i * 0.056);
         const radius = baseRadius + (reduceMotion ? 0 : (bandVal * 10 + smoothedEnergy * 8) * (1 - i * 0.12));
 
