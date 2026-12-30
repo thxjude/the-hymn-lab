@@ -1,0 +1,200 @@
+{
+  "entities": {
+    "SharedPlaylist": {
+      "title": "Shared Playlist",
+      "description": "Public or private cloud-synced Mood Capsule playlist metadata (zero audio binaries stored).",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["calm", "focus", "melancholic", "nocturne", "uplift", "devotion", "drift"]
+        },
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "ambientPreset": {
+          "type": "object",
+          "description": "Normalized ambient mixer levels (rain, vinyl, wind, thunder, drone)."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list (max 50) of compact track metadata entries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["title", "description", "mood", "ownerId", "ownerName", "isPublic", "tracks", "createdAt", "updatedAt"]
+    },
+    "HearRoom": {
+      "title": "Hear Together Room",
+      "description": "Live synchronized listening room state optimized for minimal free-tier writes.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mood": {
+          "type": "string",
+          "enum": ["calm", "focus", "melancholic", "nocturne", "uplift", "devotion", "drift"]
+        },
+        "hostId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "isLive": {
+          "type": "boolean"
+        },
+        "currentTrack": {
+          "type": "object",
+          "description": "Lightweight snapshot of the active track (or null)."
+        },
+        "isPlaying": {
+          "type": "boolean"
+        },
+        "positionSec": {
+          "type": "number"
+        },
+        "anchorTimestampMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "mood", "hostId", "hostName", "isLive", "isPlaying", "positionSec", "anchorTimestampMs", "createdAt", "updatedAt"]
+    },
+    "RoomListener": {
+      "title": "Room Listener",
+      "description": "Presence entry for a listener currently inside a Hear Together room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "joinedAt": {
+          "type": "number"
+        }
+      },
+      "required": ["uid", "displayName", "joinedAt"]
+    },
+    "RoomQueueItem": {
+      "title": "Room Queue Item",
+      "description": "Shared track queued inside a Hear Together room.",
+      "type": "object",
+      "properties": {
+        "addedBy": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "addedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "track": {
+          "type": "object"
+        },
+        "addedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": ["addedBy", "addedByName", "track", "addedAtMs"]
+    },
+    "RoomReaction": {
+      "title": "Room Reaction",
+      "description": "Ephemeral floating listener reaction tied to a track timestamp.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["heart", "spark", "wave", "moon", "note"]
+        },
+        "senderId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "trackTimeSec": {
+          "type": "number"
+        },
+        "createdAtMs": {
+          "type": "number"
+        }
+      },
+      "required": ["kind", "senderId", "senderName", "trackTimeSec", "createdAtMs"]
+    }
+  },
+  "firestore": {
+    "/sharedPlaylists/{playlistId}": {
+      "schema": { "$ref": "#/entities/SharedPlaylist" },
+      "description": "User-published Mood Capsule playlists with strict owner writes and public/owner reads."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/HearRoom" },
+      "description": "Live Hear Together room metadata and drift-compensated playback anchor."
+    },
+    "/rooms/{roomId}/listeners/{listenerId}": {
+      "schema": { "$ref": "#/entities/RoomListener" },
+      "description": "Active listeners present in a Hear Together room."
+    },
+    "/rooms/{roomId}/queue/{itemId}": {
+      "schema": { "$ref": "#/entities/RoomQueueItem" },
+      "description": "Tracks queued collaboratively inside a Hear Together room."
+    },
+    "/rooms/{roomId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/RoomReaction" },
+      "description": "Throttled floating reactions sent inside a Hear Together room."
+    }
+  }
+}

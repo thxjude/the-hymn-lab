@@ -1,0 +1,6 @@
+{
+  "name": "the hymn lab",
+  "description": "MOODS OF LIFE. An ad-free, open-source dark-mode music PWA with local audio uploads, mood playlists, QR sharing, ambient sound mixer, synced lyrics, and live Hear Together rooms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
