@@ -2,7 +2,7 @@ services:
   - type: web
     name: the-hymn-lab
     runtime: static
-    buildCommand: npm install --no-audit --no-fund && npm run build
+    buildCommand: bun run build
     staticPublishPath: ./dist
     routes:
       - type: rewrite
