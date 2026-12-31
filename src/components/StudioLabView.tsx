@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Crop,
   Download,
+  Flip,
+  FloppyDisk,
+  Folder,
   MagicWand,
   MediaImage,
   MusicNote,
@@ -15,6 +19,7 @@ import {
   Search,
   SoundHigh,
   Sparks,
+  Star,
   Text,
   Trash,
   Undo,
@@ -33,20 +38,29 @@ import {
   AUDIO_PRESETS,
   AudioEditParams,
   DEFAULT_AUDIO_EDIT,
+  StudioAmbienceKind,
   buildWorkingBuffer,
+  createAmbienceBuffer,
   createImpulseResponse,
   decodeAudioToBuffer,
   extractWaveformPeaks,
   getEffectiveDuration,
+  makeDistortionCurve,
   renderEditedAudioWav,
 } from '../lib/studioAudio';
 import {
   ASPECT_DIMENSIONS,
   AspectRatioId,
+  CaptionAnimation,
   CaptionPosition,
   CaptionStyle,
   DEFAULT_VIDEO_EDIT,
   FILTER_PRESETS,
+  FontStyleId,
+  MotionMode,
+  OverlayElementId,
+  StickerPosition,
+  StudioSticker,
   VideoEditParams,
   VisualizerStyle,
   drawStudioFrame,
@@ -55,7 +69,7 @@ import {
 } from '../lib/studioVideo';
 
 type StudioMode = 'video' | 'audio';
-type InspectorTab = 'media' | 'audio' | 'filters' | 'captions' | 'visual';
+type InspectorTab = 'media' | 'audio' | 'filters' | 'elements' | 'captions' | 'export';
 
 interface StudioSnapshot {
   audio: AudioEditParams;
@@ -77,11 +91,30 @@ const BG_PAIR_PRESETS: Array<{ label: string; top: string; bottom: string }> = [
   { label: 'Espresso', top: '#211815', bottom: '#0B0807' },
   { label: 'Forest', top: '#101D18', bottom: '#060B09' },
   { label: 'Plum', top: '#1D1322', bottom: '#09060C' },
+  { label: 'Charcoal', top: '#1F1F24', bottom: '#0D0D10' },
 ];
 const CAPTION_COLORS = ['#F4F4F6', '#E6D5B8', '#FFFFFF', '#A9D6E5', '#F7C59F'];
+const ELEMENT_OPTIONS: Array<{ id: OverlayElementId; label: string }> = [
+  { id: 'dust', label: 'Dust Motes' },
+  { id: 'snow', label: 'Falling Snow' },
+  { id: 'sparkles', label: 'Sparkles' },
+  { id: 'lightLeak', label: 'Light Leak' },
+  { id: 'frame', label: 'Viewfinder' },
+  { id: 'grid', label: 'Studio Grid' },
+  { id: 'progressBar', label: 'Progress Bar' },
+  { id: 'timecode', label: 'Timecode HUD' },
+];
+const QUICK_STICKERS = ['NOW PLAYING', 'SLOWED + REVERB', 'NEW RELEASE', 'LOOP', 'LIVE SESSION', '✦ MOOD ✦'];
 
 function cloneSnapshot(s: StudioSnapshot): StudioSnapshot {
-  return { audio: { ...s.audio }, video: { ...s.video } };
+  return {
+    audio: { ...s.audio },
+    video: {
+      ...s.video,
+      elements: [...s.video.elements],
+      stickers: s.video.stickers.map((st) => ({ ...st })),
+    },
+  };
 }
 
 function isAudioDirty(p: AudioEditParams): boolean {
@@ -91,9 +124,17 @@ function isAudioDirty(p: AudioEditParams): boolean {
     Math.abs(p.bassDb) > 0.1 ||
     Math.abs(p.midDb) > 0.1 ||
     Math.abs(p.trebleDb) > 0.1 ||
+    p.highPassHz > 25 ||
+    p.lowPassHz < 19500 ||
     p.reverbMix > 0.01 ||
     p.echoMix > 0.01 ||
+    p.drive > 0.01 ||
+    p.chorusMix > 0.01 ||
+    p.tremoloDepth > 0.01 ||
+    p.compressorMix > 0.01 ||
     Math.abs(p.pan) > 0.01 ||
+    p.autoPan8d ||
+    p.ambienceKind !== 'none' ||
     p.fadeInSec > 0.05 ||
     p.fadeOutSec > 0.05 ||
     p.reverse ||
@@ -126,24 +167,19 @@ export function StudioLabView({
   );
   const [selectedMood, setSelectedMood] = useState<MoodId>(currentTrack?.mood ?? 'calm');
 
-  // Edit parameters with Undo / Redo history
-  const [audioParams, setAudioParams] = useState<AudioEditParams>({ ...DEFAULT_AUDIO_EDIT });
-  const [videoParams, setVideoParams] = useState<VideoEditParams>({
+  const initialVideo: VideoEditParams = {
     ...DEFAULT_VIDEO_EDIT,
+    elements: [...DEFAULT_VIDEO_EDIT.elements],
+    stickers: [],
     titleText: currentTrack?.title ?? '',
     subtitleText: currentTrack?.artist ?? '',
     lrcLyrics: currentTrack?.lrcLyrics ?? '',
-  });
+  };
+
+  const [audioParams, setAudioParams] = useState<AudioEditParams>({ ...DEFAULT_AUDIO_EDIT });
+  const [videoParams, setVideoParams] = useState<VideoEditParams>(initialVideo);
   const historyRef = useRef<StudioSnapshot[]>([
-    {
-      audio: { ...DEFAULT_AUDIO_EDIT },
-      video: {
-        ...DEFAULT_VIDEO_EDIT,
-        titleText: currentTrack?.title ?? '',
-        subtitleText: currentTrack?.artist ?? '',
-        lrcLyrics: currentTrack?.lrcLyrics ?? '',
-      },
-    },
+    cloneSnapshot({ audio: DEFAULT_AUDIO_EDIT, video: initialVideo }),
   ]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const audioParamsRef = useRef(audioParams);
@@ -153,7 +189,7 @@ export function StudioLabView({
 
   // Media assets
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
-  const [audioLabel, setAudioLabel] = useState<string>('');
+  const [audioLabel, setAudioLabel] = useState('');
   const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
   const [loadingAudio, setLoadingAudio] = useState(false);
 
@@ -166,29 +202,44 @@ export function StudioLabView({
   // Playback / preview state
   const [isPlaying, setIsPlaying] = useState(false);
   const [playheadSec, setPlayheadSec] = useState(0);
+  const [peakLevel, setPeakLevel] = useState(0);
   const playheadRef = useRef(0);
   const isPlayingRef = useRef(false);
   isPlayingRef.current = isPlaying;
 
-  // Live audio graph refs
+  // Live audio DSP graph refs
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
+  const ambSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const ambKindLoadedRef = useRef<StudioAmbienceKind>('none');
+  const ambGainRef = useRef<GainNode | null>(null);
+  const hpNodeRef = useRef<BiquadFilterNode | null>(null);
+  const lpNodeRef = useRef<BiquadFilterNode | null>(null);
   const bassNodeRef = useRef<BiquadFilterNode | null>(null);
   const midNodeRef = useRef<BiquadFilterNode | null>(null);
   const trebleNodeRef = useRef<BiquadFilterNode | null>(null);
+  const shaperNodeRef = useRef<WaveShaperNode | null>(null);
+  const compNodeRef = useRef<DynamicsCompressorNode | null>(null);
+  const tremGainRef = useRef<GainNode | null>(null);
+  const tremLfoRef = useRef<OscillatorNode | null>(null);
+  const tremDepthRef = useRef<GainNode | null>(null);
   const pannerNodeRef = useRef<StereoPannerNode | null>(null);
+  const panLfoDepthRef = useRef<GainNode | null>(null);
   const dryGainRef = useRef<GainNode | null>(null);
   const reverbGainRef = useRef<GainNode | null>(null);
+  const chorusGainRef = useRef<GainNode | null>(null);
+  const echoDelayRef = useRef<DelayNode | null>(null);
   const echoGainRef = useRef<GainNode | null>(null);
   const echoFeedbackRef = useRef<GainNode | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const timeDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const startWallMsRef = useRef(0);
   const startOffsetRef = useRef(0);
   const rafRef = useRef<number | null>(null);
 
-  // Canvas & Object URL tracking
+  // Canvas & URL refs
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waveformCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const objectUrlsRef = useRef<string[]>([]);
@@ -199,22 +250,23 @@ export function StudioLabView({
   const [exportStatus, setExportStatus] = useState('');
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // API Search states
+  // API Search & Stickers
   const [soundQuery, setSoundQuery] = useState('');
   const [soundResults, setSoundResults] = useState<Track[]>([]);
   const [searchingSound, setSearchingSound] = useState(false);
-
   const [lyricQuery, setLyricQuery] = useState(currentTrack?.title ?? '');
   const [lyricResults, setLyricResults] = useState<LyricSearchResult[]>([]);
   const [searchingLyrics, setSearchingLyrics] = useState(false);
-
   const [fetchingCover, setFetchingCover] = useState(false);
   const [middleCutEnabled, setMiddleCutEnabled] = useState(false);
+  const [stickerDraft, setStickerDraft] = useState('');
+  const [stickerPos, setStickerPos] = useState<StickerPosition>('top-right');
 
-  // Refs for file inputs
+  // File input refs
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const projectImportRef = useRef<HTMLInputElement | null>(null);
 
   const baseDurationSec = useMemo(() => {
     if (audioBuffer) return audioBuffer.duration;
@@ -243,7 +295,6 @@ export function StudioLabView({
     return url;
   }, []);
 
-  // Push history helper
   const pushHistory = useCallback(
     (nextAudio: AudioEditParams, nextVideo: VideoEditParams) => {
       const sliced = historyRef.current.slice(0, historyIndex + 1);
@@ -297,8 +348,10 @@ export function StudioLabView({
 
   const handleResetEdits = useCallback(() => {
     const nextAudio = { ...DEFAULT_AUDIO_EDIT };
-    const nextVideo = {
+    const nextVideo: VideoEditParams = {
       ...DEFAULT_VIDEO_EDIT,
+      elements: [...DEFAULT_VIDEO_EDIT.elements],
+      stickers: [],
       titleText: videoParamsRef.current.titleText,
       subtitleText: videoParamsRef.current.subtitleText,
       lrcLyrics: videoParamsRef.current.lrcLyrics,
@@ -310,14 +363,11 @@ export function StudioLabView({
     onNotify('Reset Studio edits to clean defaults.');
   }, [onNotify, pushHistory]);
 
-  // Load cover image safely (with CORS anonymous so canvas export stays untainted)
   const loadCoverImageUrl = useCallback(
     (url: string, label: string, isBlob = false) => {
       const tryLoad = (withCors: boolean) => {
         const img = new Image();
-        if (withCors && !isBlob) {
-          img.crossOrigin = 'anonymous';
-        }
+        if (withCors && !isBlob) img.crossOrigin = 'anonymous';
         img.onload = () => {
           setImageEl(img);
           setImageLabel(label);
@@ -332,11 +382,8 @@ export function StudioLabView({
           }
         };
         img.onerror = () => {
-          if (withCors && !isBlob) {
-            tryLoad(false);
-          } else {
-            onNotify('Could not load that image.');
-          }
+          if (withCors && !isBlob) tryLoad(false);
+          else onNotify('Could not load that image.');
         };
         img.src = url;
       };
@@ -345,7 +392,19 @@ export function StudioLabView({
     [onNotify, videoEl],
   );
 
-  // Stop live Web Audio playback
+  const stopAmbience = useCallback(() => {
+    if (ambSourceRef.current) {
+      try {
+        ambSourceRef.current.stop();
+        ambSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      ambSourceRef.current = null;
+      ambKindLoadedRef.current = 'none';
+    }
+  }, []);
+
   const stopLiveAudio = useCallback(() => {
     if (sourceNodeRef.current) {
       try {
@@ -353,18 +412,17 @@ export function StudioLabView({
         sourceNodeRef.current.stop();
         sourceNodeRef.current.disconnect();
       } catch {
-        // already stopped
+        // ignore
       }
       sourceNodeRef.current = null;
     }
-    if (videoEl) {
-      videoEl.pause();
-    }
+    stopAmbience();
+    if (videoEl) videoEl.pause();
     isPlayingRef.current = false;
     setIsPlaying(false);
-  }, [videoEl]);
+    setPeakLevel(0);
+  }, [stopAmbience, videoEl]);
 
-  // Ensure AudioContext + DSP chain exist
   const ensureAudioGraph = useCallback(() => {
     if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
       return audioCtxRef.current;
@@ -373,6 +431,14 @@ export function StudioLabView({
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
+
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 20;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 20000;
 
     const bass = ctx.createBiquadFilter();
     bass.type = 'lowshelf';
@@ -387,74 +453,168 @@ export function StudioLabView({
     treble.type = 'highshelf';
     treble.frequency.value = 6000;
 
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = makeDistortionCurve(0);
+    shaper.oversample = '2x';
+
+    const comp = ctx.createDynamicsCompressor();
+
+    const tremGain = ctx.createGain();
+    tremGain.gain.value = 1;
+    const tremLfo = ctx.createOscillator();
+    const tremDepth = ctx.createGain();
+    tremLfo.frequency.value = 4.5;
+    tremDepth.gain.value = 0;
+    tremLfo.connect(tremDepth).connect(tremGain.gain);
+    tremLfo.start();
+
     const panner = ctx.createStereoPanner();
+    const panLfo = ctx.createOscillator();
+    const panLfoDepth = ctx.createGain();
+    panLfo.frequency.value = 0.16;
+    panLfoDepth.gain.value = 0;
+    panLfo.connect(panLfoDepth).connect(panner.pan);
+    panLfo.start();
+
     const dryGain = ctx.createGain();
 
     const convolver = ctx.createConvolver();
-    convolver.buffer = createImpulseResponse(ctx, 2.5, 2.4);
+    convolver.buffer = createImpulseResponse(ctx, 2.8, 2.1);
     const reverbGain = ctx.createGain();
 
-    const delay = ctx.createDelay(1.5);
-    delay.delayTime.value = 0.34;
+    const chorusDelay = ctx.createDelay(0.1);
+    chorusDelay.delayTime.value = 0.022;
+    const chLfo = ctx.createOscillator();
+    const chDepth = ctx.createGain();
+    chLfo.frequency.value = 1.4;
+    chDepth.gain.value = 0.006;
+    chLfo.connect(chDepth).connect(chorusDelay.delayTime);
+    chLfo.start();
+    const chorusGain = ctx.createGain();
+    chorusGain.gain.value = 0;
+
+    const echoDelay = ctx.createDelay(1.5);
+    echoDelay.delayTime.value = 0.34;
     const echoFb = ctx.createGain();
     const echoGain = ctx.createGain();
+
+    const ambGain = ctx.createGain();
+    ambGain.gain.value = 0;
 
     const master = ctx.createGain();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 128;
 
-    bass.connect(mid).connect(treble).connect(panner);
+    hp.connect(lp)
+      .connect(bass)
+      .connect(mid)
+      .connect(treble)
+      .connect(shaper)
+      .connect(comp)
+      .connect(tremGain)
+      .connect(panner);
     panner.connect(dryGain).connect(master);
     panner.connect(convolver).connect(reverbGain).connect(master);
-    panner.connect(delay);
-    delay.connect(echoFb).connect(delay);
-    delay.connect(echoGain).connect(master);
+    panner.connect(chorusDelay).connect(chorusGain).connect(master);
+    panner.connect(echoDelay);
+    echoDelay.connect(echoFb).connect(echoDelay);
+    echoDelay.connect(echoGain).connect(master);
+    ambGain.connect(master);
     master.connect(analyser).connect(ctx.destination);
 
     audioCtxRef.current = ctx;
+    hpNodeRef.current = hp;
+    lpNodeRef.current = lp;
     bassNodeRef.current = bass;
     midNodeRef.current = mid;
     trebleNodeRef.current = treble;
+    shaperNodeRef.current = shaper;
+    compNodeRef.current = comp;
+    tremGainRef.current = tremGain;
+    tremLfoRef.current = tremLfo;
+    tremDepthRef.current = tremDepth;
     pannerNodeRef.current = panner;
+    panLfoDepthRef.current = panLfoDepth;
     dryGainRef.current = dryGain;
     reverbGainRef.current = reverbGain;
+    chorusGainRef.current = chorusGain;
+    echoDelayRef.current = echoDelay;
     echoGainRef.current = echoGain;
     echoFeedbackRef.current = echoFb;
+    ambGainRef.current = ambGain;
     masterGainRef.current = master;
     analyserRef.current = analyser;
     freqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    timeDataRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
     return ctx;
   }, []);
 
-  // Push live DSP slider changes immediately into active Web Audio nodes
+  const syncAmbienceSource = useCallback(
+    (ctx: AudioContext, kind: StudioAmbienceKind, level: number) => {
+      if (!ambGainRef.current) return;
+      if (kind === 'none' || !isPlayingRef.current) {
+        stopAmbience();
+        ambGainRef.current.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+        return;
+      }
+      if (ambKindLoadedRef.current !== kind) {
+        stopAmbience();
+        const buf = createAmbienceBuffer(ctx, kind, 4);
+        if (buf) {
+          const src = ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          src.connect(ambGainRef.current);
+          src.start();
+          ambSourceRef.current = src;
+          ambKindLoadedRef.current = kind;
+        }
+      }
+      ambGainRef.current.gain.setTargetAtTime(level, ctx.currentTime, 0.06);
+    },
+    [stopAmbience],
+  );
+
+  // Sync every DSP slider live into Web Audio nodes
   useEffect(() => {
     const ctx = audioCtxRef.current;
     if (!ctx || ctx.state === 'closed') return;
     const t = ctx.currentTime;
+    hpNodeRef.current?.frequency.setTargetAtTime(Math.max(20, audioParams.highPassHz), t, 0.04);
+    lpNodeRef.current?.frequency.setTargetAtTime(Math.min(20000, audioParams.lowPassHz), t, 0.04);
     bassNodeRef.current?.gain.setTargetAtTime(audioParams.bassDb, t, 0.03);
     midNodeRef.current?.gain.setTargetAtTime(audioParams.midDb, t, 0.03);
     trebleNodeRef.current?.gain.setTargetAtTime(audioParams.trebleDb, t, 0.03);
-    pannerNodeRef.current?.pan.setTargetAtTime(Math.max(-1, Math.min(1, audioParams.pan)), t, 0.03);
-    dryGainRef.current?.gain.setTargetAtTime(Math.max(0.25, 1 - audioParams.reverbMix * 0.45), t, 0.03);
-    reverbGainRef.current?.gain.setTargetAtTime(audioParams.reverbMix * 0.85, t, 0.03);
-    echoGainRef.current?.gain.setTargetAtTime(audioParams.echoMix * 0.55, t, 0.03);
-    echoFeedbackRef.current?.gain.setTargetAtTime(Math.min(0.65, 0.28 + audioParams.echoMix * 0.3), t, 0.03);
+    if (shaperNodeRef.current) {
+      shaperNodeRef.current.curve = makeDistortionCurve(audioParams.drive);
+    }
+    if (compNodeRef.current) {
+      compNodeRef.current.threshold.setTargetAtTime(-24 + (1 - audioParams.compressorMix) * 20, t, 0.05);
+      compNodeRef.current.ratio.setTargetAtTime(1 + audioParams.compressorMix * 8, t, 0.05);
+    }
+    tremLfoRef.current?.frequency.setTargetAtTime(Math.max(0.5, audioParams.tremoloRateHz), t, 0.05);
+    tremDepthRef.current?.gain.setTargetAtTime(audioParams.tremoloDepth * 0.45, t, 0.05);
+    tremGainRef.current?.gain.setTargetAtTime(1 - audioParams.tremoloDepth * 0.45, t, 0.05);
+
+    pannerNodeRef.current?.pan.setTargetAtTime(Math.max(-1, Math.min(1, audioParams.pan)), t, 0.04);
+    panLfoDepthRef.current?.gain.setTargetAtTime(audioParams.autoPan8d ? 0.9 : 0, t, 0.08);
+
+    dryGainRef.current?.gain.setTargetAtTime(Math.max(0.25, 1 - audioParams.reverbMix * 0.42), t, 0.03);
+    reverbGainRef.current?.gain.setTargetAtTime(audioParams.reverbMix * 0.9, t, 0.03);
+    chorusGainRef.current?.gain.setTargetAtTime(audioParams.chorusMix * 0.55, t, 0.04);
+    echoDelayRef.current?.delayTime.setTargetAtTime(Math.max(0.1, Math.min(0.75, audioParams.echoDelaySec)), t, 0.05);
+    echoGainRef.current?.gain.setTargetAtTime(audioParams.echoMix * 0.58, t, 0.03);
+    echoFeedbackRef.current?.gain.setTargetAtTime(Math.min(0.68, 0.28 + audioParams.echoMix * 0.34), t, 0.03);
     masterGainRef.current?.gain.setTargetAtTime(Math.max(0, Math.min(2, audioParams.volume)), t, 0.03);
     if (sourceNodeRef.current) {
-      sourceNodeRef.current.playbackRate.setTargetAtTime(
-        Math.max(0.5, Math.min(2, audioParams.speed)),
-        t,
-        0.04,
-      );
+      sourceNodeRef.current.playbackRate.setTargetAtTime(Math.max(0.5, Math.min(2, audioParams.speed)), t, 0.04);
     }
-  }, [audioParams]);
+    syncAmbienceSource(ctx, audioParams.ambienceKind, audioParams.ambienceLevel);
+  }, [audioParams, syncAmbienceSource]);
 
-  // Start preview playback from given offset
   const startPreviewFrom = useCallback(
     async (offsetSec: number) => {
-      // Pause main player so both don't overlap
       audioEngine.pause();
-
       const dur = effectiveDurationRef.current;
       const clamped = Math.max(0, Math.min(Math.max(0, dur - 0.05), offsetSec));
       startOffsetRef.current = clamped;
@@ -483,12 +643,14 @@ export function StudioLabView({
         const src = ctx.createBufferSource();
         src.buffer = working;
         src.playbackRate.value = speed;
-        src.connect(bassNodeRef.current!);
+        src.connect(hpNodeRef.current!);
         src.onended = () => {
           if (sourceNodeRef.current === src) {
             sourceNodeRef.current = null;
+            stopAmbience();
             isPlayingRef.current = false;
             setIsPlaying(false);
+            setPeakLevel(0);
             playheadRef.current = 0;
             setPlayheadSec(0);
             if (videoEl) videoEl.pause();
@@ -498,6 +660,7 @@ export function StudioLabView({
         startWallMsRef.current = performance.now();
         isPlayingRef.current = true;
         setIsPlaying(true);
+        syncAmbienceSource(ctx, audioParamsRef.current.ambienceKind, audioParamsRef.current.ambienceLevel);
         src.start(0, bufOffset);
       } else {
         startWallMsRef.current = performance.now();
@@ -505,7 +668,7 @@ export function StudioLabView({
         setIsPlaying(true);
       }
     },
-    [audioBuffer, ensureAudioGraph, stopLiveAudio, videoEl],
+    [audioBuffer, ensureAudioGraph, stopAmbience, stopLiveAudio, syncAmbienceSource, videoEl],
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -532,7 +695,28 @@ export function StudioLabView({
     [startPreviewFrom, videoEl],
   );
 
-  // Single-frame render helper
+  // Keyboard shortcuts (Space, Ctrl/Cmd+Z, Ctrl/Cmd+Y, Home)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePlay();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        e.preventDefault();
+        handleRedo();
+      } else if (e.key === 'Home') {
+        handleSeek(0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleSeek, handleTogglePlay, handleUndo]);
+
   const renderCanvasAt = useCallback(
     (timeSec: number) => {
       const canvas = previewCanvasRef.current;
@@ -579,7 +763,6 @@ export function StudioLabView({
     [imageEl, videoEl],
   );
 
-  // Continuous animation loop while playing
   useEffect(() => {
     let lastUiSyncMs = 0;
     const tick = (now: number) => {
@@ -589,6 +772,15 @@ export function StudioLabView({
         playheadRef.current = nextPos;
         if (now - lastUiSyncMs > 120) {
           setPlayheadSec(nextPos);
+          if (analyserRef.current && timeDataRef.current) {
+            analyserRef.current.getByteTimeDomainData(timeDataRef.current);
+            let peak = 0;
+            for (let i = 0; i < timeDataRef.current.length; i++) {
+              const v = Math.abs(timeDataRef.current[i] - 128) / 128;
+              if (v > peak) peak = v;
+            }
+            setPeakLevel(Math.min(1, peak * 1.4));
+          }
           lastUiSyncMs = now;
         }
         if (nextPos >= effectiveDurationRef.current && !audioBuffer) {
@@ -603,11 +795,8 @@ export function StudioLabView({
       }
     };
 
-    if (isPlaying) {
-      rafRef.current = window.requestAnimationFrame(tick);
-    } else {
-      renderCanvasAt(playheadRef.current);
-    }
+    if (isPlaying) rafRef.current = window.requestAnimationFrame(tick);
+    else renderCanvasAt(playheadRef.current);
 
     return () => {
       if (rafRef.current !== null) {
@@ -617,14 +806,10 @@ export function StudioLabView({
     };
   }, [audioBuffer, isPlaying, renderCanvasAt, stopLiveAudio]);
 
-  // Redraw immediately when params or media change while paused
   useEffect(() => {
-    if (!isPlaying) {
-      renderCanvasAt(playheadRef.current);
-    }
+    if (!isPlaying) renderCanvasAt(playheadRef.current);
   }, [isPlaying, renderCanvasAt, videoParams, audioParams, imageEl, videoEl]);
 
-  // Draw crisp waveform timeline canvas
   useEffect(() => {
     const canvas = waveformCanvasRef.current;
     if (!canvas) return;
@@ -634,7 +819,10 @@ export function StudioLabView({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const peaks = waveformPeaks.length > 0 ? waveformPeaks : Array.from({ length: 100 }, (_, i) => 0.16 + 0.14 * Math.abs(Math.sin(i * 0.35)));
+    const peaks =
+      waveformPeaks.length > 0
+        ? waveformPeaks
+        : Array.from({ length: 108 }, (_, i) => 0.16 + 0.14 * Math.abs(Math.sin(i * 0.35)));
     const count = peaks.length;
     const slotW = w / count;
     const barW = Math.max(2, slotW - 2);
@@ -660,30 +848,25 @@ export function StudioLabView({
       const x = i * slotW + 1;
       const y = (h - barH) / 2;
 
-      if (inCut) {
-        ctx.fillStyle = 'rgba(244,63,94,0.35)';
-      } else if (inTrim) {
-        ctx.fillStyle = waveformPeaks.length > 0 ? videoParams.accentHex : 'rgba(230,213,184,0.28)';
-      } else {
-        ctx.fillStyle = 'rgba(148,148,160,0.2)';
-      }
+      if (inCut) ctx.fillStyle = 'rgba(244,63,94,0.38)';
+      else if (inTrim) ctx.fillStyle = waveformPeaks.length > 0 ? videoParams.accentHex : 'rgba(230,213,184,0.28)';
+      else ctx.fillStyle = 'rgba(148,148,160,0.2)';
+
       ctx.beginPath();
       ctx.roundRect(x, y, barW, barH, 2);
       ctx.fill();
     }
   }, [audioParams.cutEnd, audioParams.cutStart, audioParams.trimEnd, audioParams.trimStart, baseDurationSec, middleCutEnabled, videoParams.accentHex, waveformPeaks]);
 
-  // Cleanup on unmount
   useEffect(() => {
     const urls = objectUrlsRef.current;
     return () => {
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
-      if (sourceNodeRef.current) {
-        try {
-          sourceNodeRef.current.stop();
-        } catch {
-          // ignore
-        }
+      try {
+        sourceNodeRef.current?.stop();
+        ambSourceRef.current?.stop();
+      } catch {
+        // ignore
       }
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
@@ -693,7 +876,6 @@ export function StudioLabView({
     };
   }, []);
 
-  // Load audio from File/Blob
   const loadAudioBlob = useCallback(
     async (blob: Blob, label: string, suggestedMood?: MoodId) => {
       setLoadingAudio(true);
@@ -724,20 +906,20 @@ export function StudioLabView({
     [onNotify, stopLiveAudio],
   );
 
-  // Load audio from a Library Track
   const handleLoadLibraryTrack = useCallback(
     async (track: Track) => {
       setProjectTitle(`${track.title} (Edit)`);
       setSelectedMood(track.mood);
       setLyricQuery(track.title);
-      updateVideo({
-        titleText: track.title,
-        subtitleText: track.artist,
-        lrcLyrics: track.lrcLyrics ?? videoParamsRef.current.lrcLyrics,
-      }, true);
-      if (track.artworkUrl) {
-        loadCoverImageUrl(track.artworkUrl, `${track.title} cover`);
-      }
+      updateVideo(
+        {
+          titleText: track.title,
+          subtitleText: track.artist,
+          lrcLyrics: track.lrcLyrics ?? videoParamsRef.current.lrcLyrics,
+        },
+        true,
+      );
+      if (track.artworkUrl) loadCoverImageUrl(track.artworkUrl, `${track.title} cover`);
 
       if (track.localBlobKey) {
         const blob = await getAudioBlob(track.localBlobKey);
@@ -754,7 +936,7 @@ export function StudioLabView({
           const blob = await res.blob();
           await loadAudioBlob(blob, track.title, track.mood);
         } catch {
-          onNotify('This remote stream blocks direct audio editing — upload an MP3/WAV or pick an Audius track.');
+          onNotify('This stream restricts direct editing — upload an MP3/WAV or pick an Audius track.');
         } finally {
           setLoadingAudio(false);
         }
@@ -765,7 +947,6 @@ export function StudioLabView({
     [loadAudioBlob, loadCoverImageUrl, onNotify, updateVideo],
   );
 
-  // Load initial cover artwork from current track if available
   useEffect(() => {
     if (currentTrack?.artworkUrl && !imageEl && !videoEl) {
       loadCoverImageUrl(currentTrack.artworkUrl, `${currentTrack.title} cover`);
@@ -773,7 +954,6 @@ export function StudioLabView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // File upload handlers
   const handleAudioFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -823,7 +1003,6 @@ export function StudioLabView({
     vid.onerror = () => onNotify('Could not load that video file.');
   };
 
-  // Live Free Soundtrack Search (Audius + hearthis.at)
   const handleSearchSoundtracks = async () => {
     const q = soundQuery.trim();
     if (!isOnline) {
@@ -849,7 +1028,6 @@ export function StudioLabView({
     }
   };
 
-  // Live Synced Lyrics Auto-Captions Search (LRCLIB)
   const handleSearchLyrics = async () => {
     const q = lyricQuery.trim();
     if (q.length < 2) {
@@ -872,7 +1050,6 @@ export function StudioLabView({
     }
   };
 
-  // Fetch Official Album Cover (MusicBrainz + Cover Art Archive)
   const handleFetchCover = async () => {
     const title = videoParams.titleText.trim() || projectTitle.replace(/\(edit\)/i, '').trim();
     if (!title) {
@@ -897,7 +1074,6 @@ export function StudioLabView({
     }
   };
 
-  // Toggle CapCut-style middle cut segment
   const handleToggleMiddleCut = () => {
     if (!audioBuffer && videoDuration <= 1) {
       onNotify('Load an audio or video clip first to split & cut.');
@@ -917,14 +1093,44 @@ export function StudioLabView({
       onNotify('Trim range is too short to split a middle section.');
       return;
     }
-    const cStart = Math.round((start + span * 0.35) * 10) / 10;
-    const cEnd = Math.round((start + span * 0.65) * 10) / 10;
     setMiddleCutEnabled(true);
-    updateAudio({ cutStart: cStart, cutEnd: cEnd }, true);
+    updateAudio(
+      {
+        cutStart: Math.round((start + span * 0.35) * 10) / 10,
+        cutEnd: Math.round((start + span * 0.65) * 10) / 10,
+      },
+      true,
+    );
     onNotify('Split active — adjust Cut Start / Cut End to remove a middle section.');
   };
 
-  // Trigger file download helper
+  const toggleElement = (elId: OverlayElementId) => {
+    const exists = videoParams.elements.includes(elId);
+    const next = exists
+      ? videoParams.elements.filter((x) => x !== elId)
+      : [...videoParams.elements, elId];
+    updateVideo({ elements: next }, true);
+  };
+
+  const addSticker = (text: string, style: 'pill' | 'plain' = 'pill') => {
+    const cleaned = text.trim().slice(0, 26);
+    if (!cleaned) return;
+    if (videoParams.stickers.length >= 6) {
+      onNotify('Up to 6 stickers per scene — remove one first.');
+      return;
+    }
+    const next: StudioSticker[] = [
+      ...videoParams.stickers,
+      { id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, text: cleaned, position: stickerPos, style },
+    ];
+    updateVideo({ stickers: next }, true);
+    setStickerDraft('');
+  };
+
+  const removeSticker = (id: string) => {
+    updateVideo({ stickers: videoParams.stickers.filter((s) => s.id !== id) }, true);
+  };
+
   const triggerDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -936,7 +1142,66 @@ export function StudioLabView({
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
-  // Export Audio WAV (download or save to Device Vault)
+  const handleCaptureSnapshot = () => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    try {
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          onNotify('Could not capture snapshot frame.');
+          return;
+        }
+        triggerDownload(blob, `${sanitizeFileName(projectTitle)}-frame.png`);
+        onNotify('Saved PNG thumbnail frame!');
+      }, 'image/png');
+    } catch {
+      onNotify('External image restricts PNG capture — upload a local image instead.');
+    }
+  };
+
+  const handleSaveProjectJson = () => {
+    const payload = {
+      app: 'the-hymn-lab-studio',
+      version: 2,
+      title: projectTitle,
+      mood: selectedMood,
+      audio: audioParams,
+      video: videoParams,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    triggerDownload(blob, `${sanitizeFileName(projectTitle)}.hymnstudio.json`);
+    onNotify('Saved Studio project JSON.');
+  };
+
+  const handleImportProjectJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as {
+        title?: string;
+        mood?: MoodId;
+        audio?: Partial<AudioEditParams>;
+        video?: Partial<VideoEditParams>;
+      };
+      if (parsed.title) setProjectTitle(String(parsed.title).slice(0, 80));
+      if (parsed.mood) setSelectedMood(parsed.mood);
+      const nextAudio = { ...DEFAULT_AUDIO_EDIT, ...(parsed.audio ?? {}) };
+      const nextVideo = {
+        ...DEFAULT_VIDEO_EDIT,
+        ...(parsed.video ?? {}),
+        elements: Array.isArray(parsed.video?.elements) ? parsed.video!.elements : [...DEFAULT_VIDEO_EDIT.elements],
+        stickers: Array.isArray(parsed.video?.stickers) ? parsed.video!.stickers : [],
+      };
+      setAudioParams(nextAudio);
+      setVideoParams(nextVideo);
+      pushHistory(nextAudio, nextVideo);
+      onNotify('Loaded Studio project preset!');
+    } catch {
+      onNotify('Invalid Studio project JSON file.');
+    }
+  };
+
   const handleExportAudio = async (saveToVault: boolean) => {
     if (!audioBuffer) {
       onNotify('Load an audio file or soundtrack first.');
@@ -947,9 +1212,7 @@ export function StudioLabView({
     setExportProgress(5);
     setExportStatus('Rendering studio audio locally…');
     try {
-      const wavBlob = await renderEditedAudioWav(audioBuffer, audioParams, (pct) => {
-        setExportProgress(pct);
-      });
+      const wavBlob = await renderEditedAudioWav(audioBuffer, audioParams, (pct) => setExportProgress(pct));
       if (saveToVault) {
         await onSaveEditedAudio(wavBlob, projectTitle.trim() || 'Studio Edit', selectedMood);
       } else {
@@ -965,7 +1228,6 @@ export function StudioLabView({
     }
   };
 
-  // Export Video (Canvas + mixed FX AudioBuffer → MediaRecorder MP4/WebM)
   const handleExportVideo = async () => {
     stopLiveAudio();
     const ac = new AbortController();
@@ -976,8 +1238,14 @@ export function StudioLabView({
 
     try {
       let processedAudio: AudioBuffer | null = audioBuffer;
-      if (audioBuffer && (isAudioDirty(audioParams) || audioParams.trimStart > 0.05 || (audioParams.trimEnd > 0 && audioParams.trimEnd < audioBuffer.duration - 0.1) || middleCutEnabled)) {
-        setExportStatus('Applying audio FX & trim…');
+      if (
+        audioBuffer &&
+        (isAudioDirty(audioParams) ||
+          audioParams.trimStart > 0.05 ||
+          (audioParams.trimEnd > 0 && audioParams.trimEnd < audioBuffer.duration - 0.1) ||
+          middleCutEnabled)
+      ) {
+        setExportStatus('Applying audio FX & ambience…');
         const wavBlob = await renderEditedAudioWav(audioBuffer, audioParams, (p) => {
           setExportProgress(Math.round(p * 0.25));
         });
@@ -985,15 +1253,14 @@ export function StudioLabView({
         processedAudio = await decodeAudioToBuffer(wavBlob);
       }
 
-      const exportDur = processedAudio
-        ? Math.min(180, processedAudio.duration)
-        : Math.min(180, effectiveDurationSec);
+      const exportDur = processedAudio ? Math.min(180, processedAudio.duration) : Math.min(180, effectiveDurationSec);
       const videoInfo = pickBestVideoMimeType();
       setExportStatus(`Recording ${videoInfo.ext.toUpperCase()} (${Math.round(exportDur)}s)…`);
 
       const { blob, ext } = await exportStudioVideo({
         params: videoParams,
         durationSec: exportDur,
+        videoTrimStartSec: audioParams.trimStart || 0,
         image: imageEl,
         video: videoEl,
         audioBuffer: processedAudio,
@@ -1010,11 +1277,12 @@ export function StudioLabView({
       }
 
       triggerDownload(blob, `${sanitizeFileName(projectTitle)}.${ext}`);
-      onNotify(`Exported ${ext.toUpperCase()} video (${Math.round(blob.size / 1024 / 1024 * 10) / 10} MB).`);
+      onNotify(`Exported ${ext.toUpperCase()} video (${Math.round((blob.size / 1024 / 1024) * 10) / 10} MB).`);
     } catch (err) {
-      const msg = err instanceof Error && /tainted|security/i.test(err.message)
-        ? 'External image blocks export — upload an image from your device.'
-        : 'Video export failed on this browser. Try Chrome or Edge.';
+      const msg =
+        err instanceof Error && /tainted|security/i.test(err.message)
+          ? 'External image blocks export — upload an image from your device.'
+          : 'Video export failed on this browser. Try Chrome or Edge.';
       onNotify(msg);
     } finally {
       setExporting(false);
@@ -1036,8 +1304,9 @@ export function StudioLabView({
     { id: 'media', label: 'Media', icon: MediaImage },
     { id: 'audio', label: 'Audio FX', icon: SoundHigh },
     { id: 'filters', label: 'Filters', icon: MagicWand },
+    { id: 'elements', label: 'Elements', icon: Star },
     { id: 'captions', label: 'Captions', icon: Text },
-    { id: 'visual', label: 'Visual', icon: Sparks },
+    { id: 'export', label: 'Export', icon: Download },
   ];
 
   return (
@@ -1046,6 +1315,7 @@ export function StudioLabView({
       <input ref={audioInputRef} type="file" accept="audio/*" onChange={handleAudioFile} className="hidden" />
       <input ref={imageInputRef} type="file" accept="image/*" onChange={handleImageFile} className="hidden" />
       <input ref={videoInputRef} type="file" accept="video/*" onChange={handleVideoFile} className="hidden" />
+      <input ref={projectImportRef} type="file" accept="application/json,.json" onChange={handleImportProjectJson} className="hidden" />
 
       {/* Minimal Top Studio Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-white/8">
@@ -1091,7 +1361,7 @@ export function StudioLabView({
             type="button"
             onClick={handleUndo}
             disabled={historyIndex <= 0}
-            title="Undo"
+            title="Undo (Ctrl+Z)"
             aria-label="Undo"
             className="h-9 w-9 flex items-center justify-center rounded-lg bg-[#121216] border border-white/10 text-[#9494A0] hover:text-[#F4F4F6] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
@@ -1101,11 +1371,20 @@ export function StudioLabView({
             type="button"
             onClick={handleRedo}
             disabled={historyIndex >= historyRef.current.length - 1}
-            title="Redo"
+            title="Redo (Ctrl+Y)"
             aria-label="Redo"
             className="h-9 w-9 flex items-center justify-center rounded-lg bg-[#121216] border border-white/10 text-[#9494A0] hover:text-[#F4F4F6] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
           >
             <Redo width={15} height={15} />
+          </button>
+          <button
+            type="button"
+            onClick={handleCaptureSnapshot}
+            title="Save Snapshot Frame (PNG)"
+            aria-label="Save Snapshot Frame"
+            className="h-9 w-9 flex items-center justify-center rounded-lg bg-[#121216] border border-white/10 text-[#9494A0] hover:text-[#E6D5B8] cursor-pointer"
+          >
+            <Camera width={15} height={15} />
           </button>
           <button
             type="button"
@@ -1117,7 +1396,6 @@ export function StudioLabView({
             <Refresh width={14} height={14} />
             <span className="hidden sm:inline">Reset</span>
           </button>
-
           {audioBuffer && (
             <button
               type="button"
@@ -1126,10 +1404,9 @@ export function StudioLabView({
               className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1A1A20] border border-white/12 text-xs font-medium text-[#F4F4F6] hover:border-[#E6D5B8]/60 disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
               <Plus width={14} height={14} />
-              Save to Vault
+              Save Vault
             </button>
           )}
-
           <button
             type="button"
             disabled={exporting || (mode === 'audio' && !audioBuffer)}
@@ -1151,10 +1428,7 @@ export function StudioLabView({
               <span className="font-mono tabular-nums text-[#E6D5B8]">{exportProgress}%</span>
             </div>
             <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full bg-[#E6D5B8] transition-[width] duration-200"
-                style={{ width: `${exportProgress}%` }}
-              />
+              <div className="h-full bg-[#E6D5B8] transition-[width] duration-200" style={{ width: `${exportProgress}%` }} />
             </div>
           </div>
           {mode === 'video' && (
@@ -1173,12 +1447,11 @@ export function StudioLabView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT: Preview Stage + Timeline */}
         <div className="lg:col-span-7 xl:col-span-8 space-y-3 min-w-0">
-          {/* Canvas Stage */}
           <div className="rounded-2xl bg-[#121216] border border-white/8 p-3 sm:p-4 flex flex-col items-center gap-3">
-            {/* Stage Top Quick Controls */}
-            <div className="w-full flex items-center justify-between gap-2">
+            {/* Aspect Ratio Strip */}
+            <div className="w-full flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-1.5">
-                {(['9:16', '1:1', '16:9'] as AspectRatioId[]).map((ratio) => (
+                {(['9:16', '4:5', '1:1', '16:9'] as AspectRatioId[]).map((ratio) => (
                   <button
                     key={ratio}
                     type="button"
@@ -1194,13 +1467,11 @@ export function StudioLabView({
                 ))}
               </div>
               <div className="text-[11px] text-[#9494A0] truncate max-w-[55%]">
-                {loadingAudio
-                  ? 'Decoding audio…'
-                  : audioLabel || videoLabel || 'Drop audio, photo, or video in Media'}
+                {loadingAudio ? 'Decoding audio…' : audioLabel || videoLabel || 'Space to play · Ctrl+Z undo'}
               </div>
             </div>
 
-            {/* Responsive Preview Frame */}
+            {/* Canvas Preview */}
             <div className="w-full flex items-center justify-center rounded-xl bg-[#0A0A0C] border border-white/6 py-3 px-2 min-h-[260px] sm:min-h-[340px]">
               <canvas
                 ref={previewCanvasRef}
@@ -1209,15 +1480,17 @@ export function StudioLabView({
                 onClick={handleTogglePlay}
                 className={`rounded-lg shadow-2xl cursor-pointer object-contain ${
                   videoParams.aspectRatio === '9:16'
-                    ? 'max-h-[360px] sm:max-h-[420px] w-auto'
-                    : videoParams.aspectRatio === '1:1'
-                      ? 'max-h-[320px] sm:max-h-[360px] w-auto'
-                      : 'w-full max-w-[640px] h-auto'
+                    ? 'max-h-[360px] sm:max-h-[430px] w-auto'
+                    : videoParams.aspectRatio === '4:5'
+                      ? 'max-h-[350px] sm:max-h-[400px] w-auto'
+                      : videoParams.aspectRatio === '1:1'
+                        ? 'max-h-[320px] sm:max-h-[360px] w-auto'
+                        : 'w-full max-w-[640px] h-auto'
                 }`}
               />
             </div>
 
-            {/* Transport Controls */}
+            {/* Transport + Live Level Meter */}
             <div className="w-full flex items-center gap-3">
               <button
                 type="button"
@@ -1251,6 +1524,12 @@ export function StudioLabView({
               <span className="font-mono tabular-nums text-[11px] text-[#9494A0] shrink-0">
                 {formatTime(effectiveDurationSec)}
               </span>
+              <div className="hidden sm:flex items-center w-14 h-2 rounded-full bg-white/10 overflow-hidden shrink-0" title="Live Peak Meter">
+                <div
+                  className={`h-full transition-[width] duration-75 ${peakLevel > 0.88 ? 'bg-rose-400' : 'bg-[#E6D5B8]'}`}
+                  style={{ width: `${Math.round(peakLevel * 100)}%` }}
+                />
+              </div>
             </div>
           </div>
 
@@ -1261,42 +1540,38 @@ export function StudioLabView({
                 <Crop width={14} height={14} className="text-[#E6D5B8]" />
                 Timeline
                 <span className="font-mono text-[11px] text-[#9494A0] font-normal">
-                  {formatTime(effectiveDurationSec)} out · {audioParams.speed.toFixed(2)}x
+                  {formatTime(effectiveDurationSec)} · {audioParams.speed.toFixed(2)}x
+                  {audioParams.autoPan8d ? ' · 8D' : ''}
+                  {audioParams.ambienceKind !== 'none' ? ` · ${audioParams.ambienceKind}` : ''}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleToggleMiddleCut}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
-                    middleCutEnabled
-                      ? 'bg-rose-500/15 border-rose-400/40 text-rose-200'
-                      : 'bg-[#1A1A20] border-white/10 text-[#9494A0] hover:text-[#F4F4F6]'
-                  }`}
-                >
-                  <Scissor width={13} height={13} />
-                  {middleCutEnabled ? 'Cut Active' : 'Split / Cut Middle'}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleToggleMiddleCut}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                  middleCutEnabled
+                    ? 'bg-rose-500/15 border-rose-400/40 text-rose-200'
+                    : 'bg-[#1A1A20] border-white/10 text-[#9494A0] hover:text-[#F4F4F6]'
+                }`}
+              >
+                <Scissor width={13} height={13} />
+                {middleCutEnabled ? 'Cut Active' : 'Split / Cut Middle'}
+              </button>
             </div>
 
-            {/* Waveform + Stacked Layer Strips */}
             <div className="relative rounded-xl bg-[#0A0A0C] border border-white/6 p-2.5 space-y-1.5 overflow-hidden">
-              {/* Playhead vertical marker */}
               <div
                 className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#E6D5B8] z-10 opacity-85"
                 style={{ left: `calc(10px + (100% - 20px) * ${playheadPct / 100})` }}
               />
-
-              {/* Visual Track Strip */}
               <div className="h-5 rounded bg-[#1A1A20]/90 px-2 flex items-center justify-between text-[10px] text-[#9494A0]">
                 <span className="truncate">
                   {videoLabel ? `Video · ${videoLabel}` : imageLabel ? `Image · ${imageLabel}` : `Canvas · ${videoParams.filter}`}
                 </span>
-                <span className="font-mono text-[#E6D5B8]/80">{videoParams.aspectRatio}</span>
+                <span className="font-mono text-[#E6D5B8]/80">
+                  {videoParams.elements.length} fx · {videoParams.stickers.length} badges
+                </span>
               </div>
-
-              {/* Waveform Audio Strip */}
               <div
                 className="relative h-14 w-full cursor-pointer"
                 onClick={(e) => {
@@ -1305,26 +1580,19 @@ export function StudioLabView({
                   handleSeek(ratio * effectiveDurationSec);
                 }}
               >
-                <canvas
-                  ref={waveformCanvasRef}
-                  width={680}
-                  height={56}
-                  className="w-full h-full block"
-                />
+                <canvas ref={waveformCanvasRef} width={680} height={56} className="w-full h-full block" />
               </div>
-
-              {/* Captions Track Strip */}
               <div className="h-5 rounded bg-[#1A1A20]/65 px-2 flex items-center justify-between text-[10px] text-[#9494A0]">
                 <span className="truncate">
                   {videoParams.lrcLyrics.trim()
                     ? `Captions · ${videoParams.lrcLyrics.split('\n').filter((l) => l.trim()).length} synced lines`
                     : 'Captions · Empty (auto-fetch in Captions tab)'}
                 </span>
-                <span className="font-mono">{videoParams.captionStyle}</span>
+                <span className="font-mono">{videoParams.captionAnimation}</span>
               </div>
             </div>
 
-            {/* Trim Range Sliders */}
+            {/* Trim Range */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <label className="space-y-1">
                 <div className="flex justify-between text-[11px] text-[#9494A0]">
@@ -1371,7 +1639,6 @@ export function StudioLabView({
               </label>
             </div>
 
-            {/* Optional Middle Cut Controls */}
             {middleCutEnabled && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/6">
                 <label className="space-y-1">
@@ -1412,9 +1679,8 @@ export function StudioLabView({
           </div>
         </div>
 
-        {/* RIGHT: Minimal Inspector Panel */}
+        {/* RIGHT: 6-Tab Minimal Inspector */}
         <aside className="lg:col-span-5 xl:col-span-4 rounded-2xl bg-[#121216] border border-white/8 overflow-hidden">
-          {/* Inspector Tabs */}
           <div className="flex items-center overflow-x-auto no-scrollbar border-b border-white/8 px-1.5 py-1.5 gap-1">
             {inspectorTabs.map((tab) => {
               const Icon = tab.icon;
@@ -1424,20 +1690,18 @@ export function StudioLabView({
                   key={tab.id}
                   type="button"
                   onClick={() => setInspectorTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1A1A20] text-[#E6D5B8]'
-                      : 'text-[#9494A0] hover:text-[#F4F4F6]'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active ? 'bg-[#1A1A20] text-[#E6D5B8]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
                   }`}
                 >
-                  <Icon width={14} height={14} />
+                  <Icon width={13} height={13} />
                   {tab.label}
                 </button>
               );
             })}
           </div>
 
-          <div className="p-4 space-y-5 max-h-[60vh] lg:max-h-[640px] overflow-y-auto">
+          <div className="p-4 space-y-5 max-h-[60vh] lg:max-h-[660px] overflow-y-auto">
             {/* TAB: MEDIA */}
             {inspectorTab === 'media' && (
               <div className="space-y-4">
@@ -1468,7 +1732,44 @@ export function StudioLabView({
                   </button>
                 </div>
 
-                {/* Quick clear active media */}
+                {/* Motion & Flip Controls */}
+                <div className="space-y-2 pt-2 border-t border-white/6">
+                  <div className="text-[11px] text-[#9494A0]">Camera Motion</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([
+                      ['none', 'Static'],
+                      ['zoom-in', 'Zoom In'],
+                      ['zoom-out', 'Zoom Out'],
+                      ['pan-left', 'Pan Left'],
+                      ['pan-right', 'Pan Right'],
+                    ] as Array<[MotionMode, string]>).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => updateVideo({ motionMode: m }, true)}
+                        className={`py-1.5 rounded-lg text-[11px] border cursor-pointer ${
+                          videoParams.motionMode === m
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => updateVideo({ mirrorX: !videoParams.mirrorX }, true)}
+                      className={`py-1.5 rounded-lg text-[11px] border inline-flex items-center justify-center gap-1 cursor-pointer ${
+                        videoParams.mirrorX
+                          ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                          : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                      }`}
+                    >
+                      <Flip width={12} height={12} /> Flip
+                    </button>
+                  </div>
+                </div>
+
                 {(imageEl || videoEl || audioBuffer) && (
                   <div className="flex flex-wrap gap-1.5">
                     {imageEl && (
@@ -1514,7 +1815,6 @@ export function StudioLabView({
                   </div>
                 )}
 
-                {/* Load from Library / Device Vault */}
                 {vaultEditableTracks.length > 0 && (
                   <div className="space-y-2 pt-2 border-t border-white/6">
                     <div className="text-xs font-medium text-[#F4F4F6]">From Library / Vault</div>
@@ -1524,7 +1824,7 @@ export function StudioLabView({
                           key={t.id}
                           type="button"
                           onClick={() => handleLoadLibraryTrack(t)}
-                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#1A1A20] transition-colors cursor-pointer"
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#1A1A20] cursor-pointer"
                         >
                           <div className="min-w-0">
                             <div className="text-xs text-[#F4F4F6] truncate">{t.title}</div>
@@ -1537,12 +1837,8 @@ export function StudioLabView({
                   </div>
                 )}
 
-                {/* Free Soundtrack API Search (Audius + hearthis.at) */}
                 <div className="space-y-2 pt-2 border-t border-white/6">
                   <div className="text-xs font-medium text-[#F4F4F6]">Search Free Soundtracks</div>
-                  <p className="text-[11px] text-[#9494A0]">
-                    Powered by open Audius &amp; hearthis.at streams.
-                  </p>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -1562,7 +1858,7 @@ export function StudioLabView({
                     </button>
                   </div>
                   {soundResults.length > 0 && (
-                    <div className="max-h-44 overflow-y-auto divide-y divide-white/6 rounded-xl bg-[#0A0A0C] border border-white/8">
+                    <div className="max-h-40 overflow-y-auto divide-y divide-white/6 rounded-xl bg-[#0A0A0C] border border-white/8">
                       {soundResults.map((track) => (
                         <button
                           key={track.id}
@@ -1583,18 +1879,15 @@ export function StudioLabView({
                   )}
                 </div>
 
-                {/* Fetch Official Cover Art (MusicBrainz + Cover Art Archive) */}
-                <div className="space-y-2 pt-2 border-t border-white/6">
-                  <button
-                    type="button"
-                    disabled={fetchingCover}
-                    onClick={handleFetchCover}
-                    className="w-full py-2.5 px-3 rounded-xl bg-[#0A0A0C] border border-white/10 hover:border-[#E6D5B8]/50 inline-flex items-center justify-center gap-2 text-xs text-[#F4F4F6] cursor-pointer disabled:opacity-50"
-                  >
-                    <Sparks width={14} height={14} className="text-[#E6D5B8]" />
-                    {fetchingCover ? 'Searching MusicBrainz…' : 'Fetch Official Cover Art'}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  disabled={fetchingCover}
+                  onClick={handleFetchCover}
+                  className="w-full py-2.5 px-3 rounded-xl bg-[#0A0A0C] border border-white/10 hover:border-[#E6D5B8]/50 inline-flex items-center justify-center gap-2 text-xs text-[#F4F4F6] cursor-pointer disabled:opacity-50"
+                >
+                  <Sparks width={14} height={14} className="text-[#E6D5B8]" />
+                  {fetchingCover ? 'Searching MusicBrainz…' : 'Fetch Official Cover Art'}
+                </button>
               </div>
             )}
 
@@ -1602,14 +1895,21 @@ export function StudioLabView({
             {inspectorTab === 'audio' && (
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <div className="text-xs font-medium text-[#F4F4F6]">One-Tap Presets</div>
+                  <div className="text-xs font-medium text-[#F4F4F6]">14 Studio Presets</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {AUDIO_PRESETS.map((preset) => (
                       <button
                         key={preset.id}
                         type="button"
                         onClick={() => {
-                          const next = { ...DEFAULT_AUDIO_EDIT, trimStart: audioParams.trimStart, trimEnd: audioParams.trimEnd, cutStart: audioParams.cutStart, cutEnd: audioParams.cutEnd, ...preset.params };
+                          const next: AudioEditParams = {
+                            ...DEFAULT_AUDIO_EDIT,
+                            trimStart: audioParams.trimStart,
+                            trimEnd: audioParams.trimEnd,
+                            cutStart: audioParams.cutStart,
+                            cutEnd: audioParams.cutEnd,
+                            ...preset.params,
+                          };
                           setAudioParams(next);
                           pushHistory(next, videoParamsRef.current);
                           onNotify(`Applied "${preset.label}" audio preset.`);
@@ -1622,30 +1922,60 @@ export function StudioLabView({
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-2 border-t border-white/6">
-                  <SliderRow label="Speed / Pitch" value={audioParams.speed} min={0.5} max={2.0} step={0.02} unit="x" onChange={(v) => updateAudio({ speed: v })} />
+                <div className="space-y-2.5 pt-2 border-t border-white/6">
+                  <div className="text-[11px] font-medium text-[#E6D5B8]">Core &amp; EQ</div>
+                  <SliderRow label="Speed / Pitch" value={audioParams.speed} min={0.5} max={2} step={0.02} unit="x" onChange={(v) => updateAudio({ speed: v })} />
                   <SliderRow label="Volume" value={audioParams.volume} min={0} max={2} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ volume: v })} />
                   <SliderRow label="Bass (180Hz)" value={audioParams.bassDb} min={-12} max={12} step={0.5} unit=" dB" onChange={(v) => updateAudio({ bassDb: v })} />
                   <SliderRow label="Mid (1.2kHz)" value={audioParams.midDb} min={-12} max={12} step={0.5} unit=" dB" onChange={(v) => updateAudio({ midDb: v })} />
                   <SliderRow label="Treble (6kHz)" value={audioParams.trebleDb} min={-12} max={12} step={0.5} unit=" dB" onChange={(v) => updateAudio({ trebleDb: v })} />
+                  <SliderRow label="High-Pass Filter" value={audioParams.highPassHz} min={20} max={2000} step={20} format={(v) => (v <= 25 ? 'Off' : `${Math.round(v)}Hz`)} onChange={(v) => updateAudio({ highPassHz: v })} />
+                  <SliderRow label="Low-Pass Filter" value={audioParams.lowPassHz} min={400} max={20000} step={100} format={(v) => (v >= 19500 ? 'Off' : `${Math.round(v)}Hz`)} onChange={(v) => updateAudio({ lowPassHz: v })} />
+                </div>
+
+                <div className="space-y-2.5 pt-2 border-t border-white/6">
+                  <div className="text-[11px] font-medium text-[#E6D5B8]">Creative Space &amp; Texture</div>
                   <SliderRow label="Reverb Space" value={audioParams.reverbMix} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ reverbMix: v })} />
-                  <SliderRow label="Dream Echo" value={audioParams.echoMix} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ echoMix: v })} />
+                  <SliderRow label="Echo Mix" value={audioParams.echoMix} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ echoMix: v })} />
+                  <SliderRow label="Echo Time" value={audioParams.echoDelaySec} min={0.12} max={0.75} step={0.02} unit="s" onChange={(v) => updateAudio({ echoDelaySec: v })} />
+                  <SliderRow label="Chorus Shimmer" value={audioParams.chorusMix} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ chorusMix: v })} />
+                  <SliderRow label="Tape Drive / Warmth" value={audioParams.drive} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ drive: v })} />
+                  <SliderRow label="Compressor Punch" value={audioParams.compressorMix} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ compressorMix: v })} />
+                  <SliderRow label="Tremolo Pulse" value={audioParams.tremoloDepth} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateAudio({ tremoloDepth: v })} />
+                  <SliderRow label="Tremolo Rate" value={audioParams.tremoloRateHz} min={1} max={12} step={0.2} unit="Hz" onChange={(v) => updateAudio({ tremoloRateHz: v })} />
                   <SliderRow label="Stereo Pan" value={audioParams.pan} min={-1} max={1} step={0.05} format={(v) => (v === 0 ? 'Center' : v < 0 ? `L ${Math.round(-v * 100)}%` : `R ${Math.round(v * 100)}%`)} onChange={(v) => updateAudio({ pan: v })} />
                   <SliderRow label="Fade In" value={audioParams.fadeInSec} min={0} max={8} step={0.2} unit="s" onChange={(v) => updateAudio({ fadeInSec: v })} />
                   <SliderRow label="Fade Out" value={audioParams.fadeOutSec} min={0} max={8} step={0.2} unit="s" onChange={(v) => updateAudio({ fadeOutSec: v })} />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/6">
-                  <ToggleChip
-                    label="Reverse Audio"
-                    active={audioParams.reverse}
-                    onClick={() => updateAudio({ reverse: !audioParams.reverse }, true)}
-                  />
-                  <ToggleChip
-                    label="Normalize Peak"
-                    active={audioParams.normalize}
-                    onClick={() => updateAudio({ normalize: !audioParams.normalize }, true)}
-                  />
+                {/* Built-in Ambience Texture Mixer */}
+                <div className="space-y-2 pt-2 border-t border-white/6">
+                  <div className="text-[11px] font-medium text-[#E6D5B8]">Ambience Layer (Baked into Export)</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['none', 'rain', 'vinyl', 'tape'] as StudioAmbienceKind[]).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => updateAudio({ ambienceKind: k }, true)}
+                        className={`py-1.5 rounded-lg text-[11px] capitalize border cursor-pointer ${
+                          audioParams.ambienceKind === k
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {k === 'none' ? 'Off' : k}
+                      </button>
+                    ))}
+                  </div>
+                  {audioParams.ambienceKind !== 'none' && (
+                    <SliderRow label="Texture Level" value={audioParams.ambienceLevel} min={0.02} max={0.6} step={0.02} format={(v) => `${Math.round((v / 0.6) * 100)}%`} onChange={(v) => updateAudio({ ambienceLevel: v })} />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/6">
+                  <ToggleChip label="8D Auto-Pan" active={audioParams.autoPan8d} onClick={() => updateAudio({ autoPan8d: !audioParams.autoPan8d }, true)} />
+                  <ToggleChip label="Reverse Audio" active={audioParams.reverse} onClick={() => updateAudio({ reverse: !audioParams.reverse }, true)} />
+                  <ToggleChip label="Normalize Peak" active={audioParams.normalize} onClick={() => updateAudio({ normalize: !audioParams.normalize }, true)} />
                 </div>
               </div>
             )}
@@ -1654,45 +1984,43 @@ export function StudioLabView({
             {inspectorTab === 'filters' && (
               <div className="space-y-4">
                 <div className="space-y-2">
-                  <div className="text-xs font-medium text-[#F4F4F6]">Color Look</div>
+                  <div className="text-xs font-medium text-[#F4F4F6]">14 Cinema &amp; Film Filters</div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {FILTER_PRESETS.map((f) => {
-                      const active = videoParams.filter === f.id;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => updateVideo({ filter: f.id }, true)}
-                          className={`px-2.5 py-2 rounded-lg text-[11px] font-medium border text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
-                              : 'bg-[#0A0A0C] border-white/8 text-[#F4F4F6] hover:border-white/25'
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      );
-                    })}
+                    {FILTER_PRESETS.map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => updateVideo({ filter: f.id }, true)}
+                        className={`px-2.5 py-2 rounded-lg text-[11px] font-medium border text-left cursor-pointer truncate ${
+                          videoParams.filter === f.id
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#F4F4F6] hover:border-white/25'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-2 border-t border-white/6">
+                <div className="space-y-2.5 pt-2 border-t border-white/6">
                   <SliderRow label="Brightness" value={videoParams.brightness} min={0.5} max={1.5} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ brightness: v })} />
                   <SliderRow label="Contrast" value={videoParams.contrast} min={0.5} max={1.8} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ contrast: v })} />
                   <SliderRow label="Saturation" value={videoParams.saturation} min={0} max={2} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ saturation: v })} />
-                  <SliderRow label="Background Blur" value={videoParams.blurPx} min={0} max={12} step={0.5} unit="px" onChange={(v) => updateVideo({ blurPx: v })} />
+                  <SliderRow label="Hue Shift" value={videoParams.hueRotateDeg} min={-180} max={180} step={2} format={(v) => `${Math.round(v)}°`} onChange={(v) => updateVideo({ hueRotateDeg: v })} />
+                  <SliderRow label="Temperature" value={videoParams.warmth} min={-0.4} max={0.4} step={0.02} format={(v) => (v === 0 ? 'Neutral' : v > 0 ? `Warm +${Math.round(v * 100)}` : `Cool ${Math.round(v * 100)}`)} onChange={(v) => updateVideo({ warmth: v })} />
+                  <SliderRow label="Blur" value={videoParams.blurPx} min={0} max={12} step={0.5} unit="px" onChange={(v) => updateVideo({ blurPx: v })} />
                   <SliderRow label="Vignette" value={videoParams.vignette} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ vignette: v })} />
                   <SliderRow label="Film Grain" value={videoParams.grain} min={0} max={0.35} step={0.01} format={(v) => `${Math.round((v / 0.35) * 100)}%`} onChange={(v) => updateVideo({ grain: v })} />
-                  <SliderRow label="Video Fade In" value={videoParams.fadeInSec} min={0} max={4} step={0.1} unit="s" onChange={(v) => updateVideo({ fadeInSec: v })} />
-                  <SliderRow label="Video Fade Out" value={videoParams.fadeOutSec} min={0} max={4} step={0.1} unit="s" onChange={(v) => updateVideo({ fadeOutSec: v })} />
+                  <SliderRow label="RGB Split Glitch" value={videoParams.chromaticSplit} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ chromaticSplit: v })} />
+                  <SliderRow label="VHS Scanlines" value={videoParams.scanlines} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ scanlines: v })} />
+                  <SliderRow label="Beat Flash Pulse" value={videoParams.flashPulse} min={0} max={1} step={0.02} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => updateVideo({ flashPulse: v })} />
+                  <SliderRow label="Fade In" value={videoParams.fadeInSec} min={0} max={4} step={0.1} unit="s" onChange={(v) => updateVideo({ fadeInSec: v })} />
+                  <SliderRow label="Fade Out" value={videoParams.fadeOutSec} min={0} max={4} step={0.1} unit="s" onChange={(v) => updateVideo({ fadeOutSec: v })} />
                 </div>
 
                 <div className="space-y-2 pt-2 border-t border-white/6">
-                  <ToggleChip
-                    label="Ken Burns Slow Zoom"
-                    active={videoParams.kenBurns}
-                    onClick={() => updateVideo({ kenBurns: !videoParams.kenBurns }, true)}
-                  />
+                  <ToggleChip label="Cinema Letterbox Bars" active={videoParams.letterbox} onClick={() => updateVideo({ letterbox: !videoParams.letterbox }, true)} />
                   <div className="text-[11px] text-[#9494A0] pt-1">Accent Color</div>
                   <div className="flex items-center gap-2 flex-wrap">
                     {ACCENT_SWATCHES.map((hex) => (
@@ -1712,13 +2040,140 @@ export function StudioLabView({
               </div>
             )}
 
+            {/* TAB: ELEMENTS & STICKERS */}
+            {inspectorTab === 'elements' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-[#F4F4F6]">Audio-Reactive Visualizer</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['rings', 'bars', 'wave', 'radial', 'particles', 'vinyl', 'none'] as VisualizerStyle[]).map((style) => (
+                      <button
+                        key={style}
+                        type="button"
+                        onClick={() => updateVideo({ visualizerStyle: style }, true)}
+                        className={`py-2 rounded-lg text-[11px] font-medium capitalize border cursor-pointer ${
+                          videoParams.visualizerStyle === style
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {style === 'none' ? 'Off' : style}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-white/6">
+                  <div className="text-xs font-medium text-[#F4F4F6]">Animated Overlay Elements</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ELEMENT_OPTIONS.map((el) => (
+                      <ToggleChip
+                        key={el.id}
+                        label={el.label}
+                        active={videoParams.elements.includes(el.id)}
+                        onClick={() => toggleElement(el.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5 pt-2 border-t border-white/6">
+                  <div className="text-xs font-medium text-[#F4F4F6]">Stickers &amp; Badges</div>
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {(['top-left', 'top-right', 'center', 'bottom-left', 'bottom-right'] as StickerPosition[]).map((pos) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => setStickerPos(pos)}
+                        className={`px-2 py-1 rounded-md text-[10px] capitalize whitespace-nowrap border cursor-pointer ${
+                          stickerPos === pos
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {pos.replace('-', ' ')}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={stickerDraft}
+                      onChange={(e) => setStickerDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && addSticker(stickerDraft)}
+                      placeholder="Custom badge text…"
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-[#0A0A0C] border border-white/10 text-xs text-[#F4F4F6] focus:outline-none focus:border-[#E6D5B8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => addSticker(stickerDraft)}
+                      className="px-3 py-1.5 rounded-lg bg-[#1A1A20] border border-white/10 text-xs text-[#E6D5B8] cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_STICKERS.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => addSticker(s)}
+                        className="px-2 py-1 rounded-md bg-[#0A0A0C] border border-white/10 text-[10px] text-[#9494A0] hover:text-[#E6D5B8] cursor-pointer"
+                      >
+                        + {s}
+                      </button>
+                    ))}
+                  </div>
+                  {videoParams.stickers.length > 0 && (
+                    <div className="space-y-1">
+                      {videoParams.stickers.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#0A0A0C] border border-white/8 text-[11px]"
+                        >
+                          <span className="truncate text-[#F4F4F6]">
+                            {st.text} <span className="text-[#9494A0]">· {st.position}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removeSticker(st.id)}
+                            className="text-[#9494A0] hover:text-rose-300 cursor-pointer"
+                          >
+                            <Xmark width={13} height={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-white/6">
+                  <div className="text-xs font-medium text-[#F4F4F6]">Canvas Backdrop</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {BG_PAIR_PRESETS.map((bg) => (
+                      <button
+                        key={bg.label}
+                        type="button"
+                        onClick={() => updateVideo({ bgColorTop: bg.top, bgColorBottom: bg.bottom }, true)}
+                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#0A0A0C] border border-white/8 hover:border-white/25 text-xs text-[#F4F4F6] cursor-pointer"
+                      >
+                        <span
+                          className="w-4 h-4 rounded-full border border-white/20 shrink-0"
+                          style={{ background: `linear-gradient(135deg, ${bg.top}, ${bg.bottom})` }}
+                        />
+                        {bg.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* TAB: CAPTIONS */}
             {inspectorTab === 'captions' && (
               <div className="space-y-4">
-                {/* Auto-Fetch Synced Lyrics via LRCLIB */}
                 <div className="space-y-2">
-                  <div className="text-xs font-medium text-[#F4F4F6]">Auto-Fetch Synced Lyrics</div>
-                  <p className="text-[11px] text-[#9494A0]">Free live captions from LRCLIB.</p>
+                  <div className="text-xs font-medium text-[#F4F4F6]">Auto-Fetch Synced Lyrics (LRCLIB)</div>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -1738,7 +2193,7 @@ export function StudioLabView({
                     </button>
                   </div>
                   {lyricResults.length > 0 && (
-                    <div className="max-h-40 overflow-y-auto divide-y divide-white/6 rounded-xl bg-[#0A0A0C] border border-white/8">
+                    <div className="max-h-36 overflow-y-auto divide-y divide-white/6 rounded-xl bg-[#0A0A0C] border border-white/8">
                       {lyricResults.map((row) => (
                         <button
                           key={row.id}
@@ -1746,13 +2201,18 @@ export function StudioLabView({
                           onClick={() => {
                             const lrc =
                               row.syncedLyrics?.trim() ||
-                              (row.plainLyrics
-                                ? plainLyricsToTimedLrc(row.plainLyrics, effectiveDurationSec)
-                                : '');
-                            updateVideo({ lrcLyrics: lrc, titleText: videoParams.titleText || row.title, subtitleText: videoParams.subtitleText || row.artist }, true);
+                              (row.plainLyrics ? plainLyricsToTimedLrc(row.plainLyrics, effectiveDurationSec) : '');
+                            updateVideo(
+                              {
+                                lrcLyrics: lrc,
+                                titleText: videoParams.titleText || row.title,
+                                subtitleText: videoParams.subtitleText || row.artist,
+                              },
+                              true,
+                            );
                             onNotify(
                               row.syncedLyrics
-                                ? `Imported time-synced lyrics for "${row.title}".`
+                                ? `Imported synced lyrics for "${row.title}".`
                                 : `Auto-timed plain lyrics for "${row.title}".`,
                             );
                           }}
@@ -1771,8 +2231,7 @@ export function StudioLabView({
                   )}
                 </div>
 
-                {/* Title, Subtitle, Watermark */}
-                <div className="space-y-2.5 pt-2 border-t border-white/6">
+                <div className="space-y-2 pt-2 border-t border-white/6">
                   <input
                     type="text"
                     value={videoParams.titleText}
@@ -1796,11 +2255,27 @@ export function StudioLabView({
                   />
                 </div>
 
-                {/* Style & Position */}
                 <div className="space-y-2.5 pt-2 border-t border-white/6">
+                  <div className="text-[11px] text-[#9494A0]">Font Style</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['sans', 'serif', 'mono', 'display'] as FontStyleId[]).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => updateVideo({ fontStyle: f }, true)}
+                        className={`py-1.5 rounded-lg text-[11px] capitalize border cursor-pointer ${
+                          videoParams.fontStyle === f
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
                   <div className="text-[11px] text-[#9494A0]">Caption Style</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['minimal', 'box', 'glow'] as CaptionStyle[]).map((style) => (
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['minimal', 'box', 'glow', 'outline'] as CaptionStyle[]).map((style) => (
                       <button
                         key={style}
                         type="button"
@@ -1812,6 +2287,23 @@ export function StudioLabView({
                         }`}
                       >
                         {style}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-[#9494A0]">Caption Animation</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['static', 'fade', 'pop', 'typewriter'] as CaptionAnimation[]).map((anim) => (
+                      <button
+                        key={anim}
+                        type="button"
+                        onClick={() => updateVideo({ captionAnimation: anim }, true)}
+                        className={`py-1.5 rounded-lg text-[10px] capitalize border cursor-pointer ${
+                          videoParams.captionAnimation === anim
+                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
+                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
+                        }`}
+                      >
+                        {anim === 'typewriter' ? 'Type' : anim}
                       </button>
                     ))}
                   </div>
@@ -1849,7 +2341,6 @@ export function StudioLabView({
                   </div>
                 </div>
 
-                {/* LRC Lyrics Editor */}
                 <div className="space-y-1.5 pt-2 border-t border-white/6">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] text-[#9494A0]">Timed .LRC Script</span>
@@ -1874,49 +2365,9 @@ export function StudioLabView({
               </div>
             )}
 
-            {/* TAB: VISUAL & EXPORT */}
-            {inspectorTab === 'visual' && (
+            {/* TAB: EXPORT & PROJECT TOOLS */}
+            {inspectorTab === 'export' && (
               <div className="space-y-4">
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-[#F4F4F6]">Audio-Reactive Visualizer</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(['rings', 'bars', 'wave', 'none'] as VisualizerStyle[]).map((style) => (
-                      <button
-                        key={style}
-                        type="button"
-                        onClick={() => updateVideo({ visualizerStyle: style }, true)}
-                        className={`py-2 rounded-lg text-xs capitalize border cursor-pointer ${
-                          videoParams.visualizerStyle === style
-                            ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
-                            : 'bg-[#0A0A0C] border-white/8 text-[#9494A0]'
-                        }`}
-                      >
-                        {style === 'none' ? 'Off' : style}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2 pt-2 border-t border-white/6">
-                  <div className="text-xs font-medium text-[#F4F4F6]">Canvas Backdrop</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {BG_PAIR_PRESETS.map((bg) => (
-                      <button
-                        key={bg.label}
-                        type="button"
-                        onClick={() => updateVideo({ bgColorTop: bg.top, bgColorBottom: bg.bottom }, true)}
-                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#0A0A0C] border border-white/8 hover:border-white/25 text-xs text-[#F4F4F6] cursor-pointer"
-                      >
-                        <span
-                          className="w-4 h-4 rounded-full border border-white/20 shrink-0"
-                          style={{ background: `linear-gradient(135deg, ${bg.top}, ${bg.bottom})` }}
-                        />
-                        {bg.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div className="rounded-xl bg-[#0A0A0C] border border-white/8 p-3.5 space-y-2 text-[11px] text-[#9494A0]">
                   <div className="flex justify-between">
                     <span>Output Resolution</span>
@@ -1934,10 +2385,67 @@ export function StudioLabView({
                     <span>Audio Format</span>
                     <span className="font-mono text-[#F4F4F6]">16-bit PCM WAV</span>
                   </div>
-                  <p className="pt-1 text-[10px] leading-relaxed text-[#9494A0]/80">
-                    All audio DSP and video rendering run privately inside your browser — zero uploads, zero server cost.
-                  </p>
+                  <div className="flex justify-between">
+                    <span>Active Elements</span>
+                    <span className="font-mono text-[#F4F4F6]">
+                      {videoParams.elements.length} FX · {videoParams.stickers.length} Badges
+                    </span>
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={handleExportVideo}
+                    className="w-full py-2.5 rounded-xl bg-[#E6D5B8] text-[#0A0A0C] text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#f0e3cb] disabled:opacity-45 cursor-pointer"
+                  >
+                    <VideoCamera width={15} height={15} />
+                    Export {exportFormat} Video
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exporting || !audioBuffer}
+                    onClick={() => handleExportAudio(false)}
+                    className="w-full py-2.5 rounded-xl bg-[#1A1A20] border border-white/12 text-[#F4F4F6] text-xs font-medium inline-flex items-center justify-center gap-2 hover:border-[#E6D5B8]/50 disabled:opacity-45 cursor-pointer"
+                  >
+                    <SoundHigh width={15} height={15} />
+                    Export Edited WAV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCaptureSnapshot}
+                    className="w-full py-2.5 rounded-xl bg-[#0A0A0C] border border-white/10 text-[#F4F4F6] text-xs inline-flex items-center justify-center gap-2 hover:border-[#E6D5B8]/50 cursor-pointer"
+                  >
+                    <Camera width={15} height={15} className="text-[#E6D5B8]" />
+                    Capture PNG Thumbnail
+                  </button>
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-white/6">
+                  <div className="text-xs font-medium text-[#F4F4F6]">Project Preset Backup</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveProjectJson}
+                      className="py-2 rounded-lg bg-[#0A0A0C] border border-white/10 text-xs text-[#F4F4F6] inline-flex items-center justify-center gap-1.5 hover:border-white/25 cursor-pointer"
+                    >
+                      <FloppyDisk width={14} height={14} className="text-[#E6D5B8]" />
+                      Save JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => projectImportRef.current?.click()}
+                      className="py-2 rounded-lg bg-[#0A0A0C] border border-white/10 text-xs text-[#F4F4F6] inline-flex items-center justify-center gap-1.5 hover:border-white/25 cursor-pointer"
+                    >
+                      <Folder width={14} height={14} className="text-[#E6D5B8]" />
+                      Load JSON
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[10px] leading-relaxed text-[#9494A0]/80">
+                  100% private local processing — all audio DSP, ambience mixing, filters, stickers, and video encoding run inside your browser.
+                </p>
               </div>
             )}
           </div>
@@ -1999,7 +2507,7 @@ function ToggleChip({
     <button
       type="button"
       onClick={onClick}
-      className={`w-full py-2 px-2.5 rounded-lg text-[11px] font-medium border flex items-center justify-between transition-colors cursor-pointer ${
+      className={`w-full py-2 px-2.5 rounded-lg text-[11px] font-medium border flex items-center justify-between gap-1.5 transition-colors cursor-pointer ${
         active
           ? 'bg-[#E6D5B8]/16 border-[#E6D5B8]/45 text-[#E6D5B8]'
           : 'bg-[#0A0A0C] border-white/8 text-[#9494A0] hover:text-[#F4F4F6]'

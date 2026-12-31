@@ -230,21 +230,21 @@ export function LandingWebsite({ onLaunchApp, onLaunchStudio }: Props) {
                   <SoundHigh width={20} height={20} className="text-[#E6D5B8]" />
                   <h3 className="text-sm font-semibold text-[#F4F4F6]">Audio Editor &amp; FX</h3>
                   <p className="text-xs text-[#9494A0] leading-relaxed">
-                    Waveform trim, split &amp; middle cut, Undo/Redo, 8 presets (Slowed + Reverb, Lo-Fi Warm, Bass Boost, Reverse FX), live 3-band EQ, reverb, echo, stereo pan, fade, and 16-bit WAV export or Save to Vault.
+                    Trim, split &amp; cut, 14 presets (Slowed + Reverb, 8D Spatial, Underwater, Lo-Fi Tape, Reverse FX), EQ, high/low-pass filters, tape drive, chorus, tremolo, compressor, built-in rain/vinyl/tape layers, and 16-bit WAV export.
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121216] border border-white/8 p-5 space-y-2.5">
                   <VideoCamera width={20} height={20} className="text-[#E6D5B8]" />
-                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Video Studio</h3>
+                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Video Studio &amp; Elements</h3>
                   <p className="text-xs text-[#9494A0] leading-relaxed">
-                    Compose 9:16 Reels, 1:1 Square, and 16:9 Wide videos with 8 cinema filters, brightness/contrast/blur/vignette, film grain, Ken Burns slow zoom, audio-reactive rings/bars/wave visualizers, and MP4/WebM export.
+                    9:16, 4:5, 1:1 &amp; 16:9 exports with 14 film filters, RGB split, VHS scanlines, letterbox bars, 7 visualizers (incl. Vinyl &amp; Radial), snow/dust/light-leak elements, custom badges, animated captions, PNG snapshots &amp; JSON presets.
                   </p>
                 </div>
                 <div className="rounded-2xl bg-[#121216] border border-white/8 p-5 space-y-2.5">
                   <Sparks width={20} height={20} className="text-[#E6D5B8]" />
-                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Connected Free APIs</h3>
+                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Connected APIs &amp; YouTube Music</h3>
                   <p className="text-xs text-[#9494A0] leading-relaxed">
-                    Auto-fetch time-synced lyrics captions from <strong className="text-[#F4F4F6] font-medium">LRCLIB</strong>, free background soundtracks via <strong className="text-[#F4F4F6] font-medium">Audius</strong> &amp; <strong className="text-[#F4F4F6] font-medium">hearthis.at</strong>, and official album art from <strong className="text-[#F4F4F6] font-medium">MusicBrainz</strong>.
+                    Auto-fetch synced lyrics from <strong className="text-[#F4F4F6] font-medium">LRCLIB</strong>, free soundtracks via <strong className="text-[#F4F4F6] font-medium">Audius</strong> &amp; <strong className="text-[#F4F4F6] font-medium">hearthis.at</strong>, album art from <strong className="text-[#F4F4F6] font-medium">MusicBrainz</strong>, and official <strong className="text-[#F4F4F6] font-medium">YouTube Music</strong> embed playback.
                   </p>
                 </div>
               </div>

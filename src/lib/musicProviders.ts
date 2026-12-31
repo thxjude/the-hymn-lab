@@ -1,5 +1,6 @@
 import { MoodId, Track } from '../types/music';
 import { MOOD_MAP } from './moods';
+import { isYouTubeConfigured, searchYouTubeMusic } from './youtubeMusic';
 
 /**
  * Free, Zero-API-Key, CORS-Enabled Full-Length Music Providers:
@@ -8,6 +9,7 @@ import { MOOD_MAP } from './moods';
  * 3. Internet Archive Audio — Broad open-license/public-domain MP3 library (24/page + page pagination)
  * 4. Radio Browser Public API — Live 24/7 HTTPS Tamil, English, Lo-Fi & Devotional streams
  * 5. Optional Jamendo v3 API — Enabled automatically if user sets VITE_JAMENDO_CLIENT_ID
+ * 6. Optional YouTube Data API v3 — Enabled automatically if user sets VITE_YOUTUBE_API_KEY
  */
 
 const AUDIUS_BASE = 'https://api.audius.co';
@@ -18,7 +20,7 @@ const JAMENDO_CLIENT_ID = (import.meta.env.VITE_JAMENDO_CLIENT_ID as string | un
 
 export const isJamendoConfigured = Boolean(JAMENDO_CLIENT_ID);
 
-export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'jamendo';
+export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'jamendo' | 'youtube';
 export type DiscoverPreset =
   | 'trending'
   | 'tamil'
@@ -526,6 +528,10 @@ export async function discoverFullTracks(opts: {
   if (isJamendoConfigured && (opts.provider === 'all' || opts.provider === 'jamendo')) {
     tasks.push(searchJamendo(opts.query, 20, page, opts.signal));
     names.push('Jamendo');
+  }
+  if (isYouTubeConfigured && page === 1 && (opts.provider === 'all' || opts.provider === 'youtube')) {
+    tasks.push(searchYouTubeMusic(opts.query, 16, opts.signal));
+    names.push('YouTube Music');
   }
 
   const settled = await Promise.allSettled(tasks);

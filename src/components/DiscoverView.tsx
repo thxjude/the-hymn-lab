@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Link,
   MusicDoubleNote,
   MusicNote,
   Pause,
@@ -9,6 +10,7 @@ import {
   Refresh,
   Search,
   User as UserIcon,
+  Youtube,
 } from 'iconoir-react';
 import { Track } from '../types/music';
 import {
@@ -20,6 +22,7 @@ import {
   ProviderFilter,
   SearchSuggestion,
 } from '../lib/musicProviders';
+import { createYouTubeTrackFromId, extractYouTubeId, isYouTubeConfigured } from '../lib/youtubeMusic';
 import { MOOD_MAP } from '../lib/moods';
 import { formatTime } from '../lib/lrc';
 
@@ -90,6 +93,7 @@ export function DiscoverView({
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(-1);
+  const [ytUrlInput, setYtUrlInput] = useState('');
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
 
   // Close dropdown on outside click
@@ -164,9 +168,23 @@ export function DiscoverView({
   }, [isOnline, page, preset, provider, refreshTick, submittedQuery]);
 
   const resetAndQuery = (nextQuery: string, nextPreset?: DiscoverPreset) => {
+    const maybeYtId = extractYouTubeId(nextQuery);
+    if (maybeYtId && /^https?:\/\//i.test(nextQuery.trim())) {
+      const ytTrack = createYouTubeTrackFromId(maybeYtId, 'YouTube Music Track');
+      onPlayTrack(ytTrack, [ytTrack, ...results]);
+      return;
+    }
     if (nextPreset) setPreset(nextPreset);
     setPage(1);
     setSubmittedQuery(nextQuery);
+  };
+
+  const handlePlayYtUrl = () => {
+    const ytId = extractYouTubeId(ytUrlInput);
+    if (!ytId) return;
+    const ytTrack = createYouTubeTrackFromId(ytId, 'YouTube Music Track');
+    setYtUrlInput('');
+    onPlayTrack(ytTrack, [ytTrack, ...results]);
   };
 
   const applySuggestion = (sug: SearchSuggestion) => {
@@ -306,6 +324,7 @@ export function DiscoverView({
           {([
             ['all', 'All Sources'],
             ['audius', 'Audius'],
+            ['youtube', 'YouTube Music'],
             ['radio', 'Live Radio'],
             ['hearthis', 'hearthis.at'],
             ['archive', 'Open Archive'],
@@ -370,6 +389,41 @@ export function DiscoverView({
           ))}
         </div>
       </div>
+
+      {provider === 'youtube' && (
+        <div className="rounded-xl bg-[#121216] border border-white/10 p-3.5 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F6]">
+            <Youtube width={16} height={16} className="text-[#E6D5B8]" />
+            Official YouTube Music Embed Player
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Link width={14} height={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9494A0] pointer-events-none" />
+              <input
+                type="url"
+                value={ytUrlInput}
+                onChange={(e) => setYtUrlInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handlePlayYtUrl()}
+                placeholder="Paste any YouTube or YouTube Music link to play inside the app…"
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0A0A0C] border border-white/10 text-xs text-[#F4F4F6] focus:outline-none focus:border-[#E6D5B8]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handlePlayYtUrl}
+              disabled={!extractYouTubeId(ytUrlInput)}
+              className="px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-semibold hover:bg-[#f0e3cb] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              Play Link
+            </button>
+          </div>
+          {!isYouTubeConfigured && (
+            <p className="text-[11px] text-[#9494A0] leading-relaxed">
+              Paste any <span className="font-mono text-[#F4F4F6]/80">music.youtube.com</span> or <span className="font-mono text-[#F4F4F6]/80">youtu.be</span> link above to listen right away. Add <span className="font-mono text-[#F4F4F6]/80">VITE_YOUTUBE_API_KEY</span> in your Render environment variables to enable live YouTube Music search here.
+            </p>
+          )}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl border border-amber-400/20 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
@@ -438,13 +492,15 @@ export function DiscoverView({
                       <span aria-hidden="true"> · </span>
                       {track.provider === 'archive'
                         ? 'Open Archive'
-                        : track.provider === 'radio'
-                          ? 'Live Radio'
-                          : track.provider === 'jamendo'
-                            ? 'Jamendo'
-                            : track.provider === 'hearthis'
-                              ? 'hearthis.at'
-                              : 'Audius'}
+                        : track.provider === 'youtube'
+                          ? 'YouTube Music'
+                          : track.provider === 'radio'
+                            ? 'Live Radio'
+                            : track.provider === 'jamendo'
+                              ? 'Jamendo'
+                              : track.provider === 'hearthis'
+                                ? 'hearthis.at'
+                                : 'Audius'}
                     </div>
                   </div>
                 </button>

@@ -79,6 +79,7 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { HearTogetherView } from './components/HearTogetherView';
 import { DiscoverView } from './components/DiscoverView';
 import { StudioLabView } from './components/StudioLabView';
+import { YouTubeEmbedPlayer } from './components/YouTubeEmbedPlayer';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -128,6 +129,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
   // Modals / Sheets
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
+  const [activeYouTubeTrack, setActiveYouTubeTrack] = useState<Track | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [qrState, setQrState] = useState<{
     open: boolean;
@@ -278,6 +280,13 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
       if (options?.nextQueueIds) {
         setQueueIds(options.nextQueueIds);
       }
+      if (track.youtubeId) {
+        audioEngine.pause();
+        setPlaybackError(null);
+        setActiveYouTubeTrack(track);
+        return;
+      }
+      setActiveYouTubeTrack(null);
       if (options?.applyMoodAmbient && settings.autoAmbientWithMood) {
         const preset = MOOD_MAP[track.mood]?.ambientPreset;
         if (preset) {
@@ -1814,6 +1823,12 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
         isSignedIn={Boolean(user)}
         onSignIn={handleSignIn}
         onNotify={notify}
+      />
+
+      {/* Official YouTube Music Embed Player */}
+      <YouTubeEmbedPlayer
+        track={activeYouTubeTrack}
+        onClose={() => setActiveYouTubeTrack(null)}
       />
 
       {/* Quiet Toast Notification (non-blocking, safe-area aware) */}
