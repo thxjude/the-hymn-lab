@@ -15,6 +15,7 @@ import {
   SkipPrev,
   SoundHigh,
   SoundOff,
+  Sparks,
   Trash,
   Upload,
 } from 'iconoir-react';
@@ -38,6 +39,7 @@ import { deleteAudioBlob, getVaultUsageBytes } from './lib/audioDb';
 import { capsuleToTracksAndPlaylist, decodeCapsuleFromHash } from './lib/capsule';
 import { formatTime } from './lib/lrc';
 import { resolveArchiveStream } from './lib/musicProviders';
+import { enrichBatchFromMusicBrainz, enrichTrackFromMusicBrainz } from './lib/musicBrainz';
 import {
   loadPlaylists,
   loadSettings,
@@ -670,7 +672,12 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
   };
 
   // --- Library Mutations ---
-  const handleAddTracks = (newTracks: Track[], targetPlaylistTitle?: string, mood?: MoodId) => {
+  const handleAddTracks = (
+    newTracks: Track[],
+    targetPlaylistTitle?: string,
+    mood?: MoodId,
+    autoTagUploaded = false,
+  ) => {
     setTracks((prev) => [...newTracks, ...prev]);
     if (targetPlaylistTitle) {
       const pl: Playlist = {
@@ -689,6 +696,61 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
     setQueueIds((prev) => [...newTracks.map((t) => t.id), ...prev]);
     setView('library');
     refreshVaultUsage();
+
+    if (autoTagUploaded && isOnline) {
+      const candidates = newTracks
+        .filter((t) => t.sourceType === 'local')
+        .map((t) => ({ id: t.id, title: t.title, artist: t.artist }));
+      if (candidates.length > 0) {
+        void enrichBatchFromMusicBrainz(candidates, (trackId, meta) => {
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === trackId
+                ? {
+                    ...t,
+                    title: meta.title || t.title,
+                    artist:
+                      t.artist === 'Local Upload' && meta.artist ? meta.artist : t.artist,
+                    album: meta.album || t.album,
+                    artworkUrl: meta.artworkUrl || t.artworkUrl,
+                  }
+                : t,
+            ),
+          );
+        }).then((count) => {
+          if (count > 0) {
+            notify(`Auto-tagged ${count} track${count > 1 ? 's' : ''} with MusicBrainz metadata & artwork.`);
+          }
+        });
+      }
+    }
+  };
+
+  const handleAutoTagTrack = async (track: Track) => {
+    if (!isOnline) {
+      notify('Connect to the internet to fetch MusicBrainz tags & cover art.');
+      return;
+    }
+    notify(`Looking up "${track.title}" on MusicBrainz…`);
+    const meta = await enrichTrackFromMusicBrainz(track.title, track.artist);
+    if (!meta || (!meta.album && !meta.artworkUrl && !meta.artist)) {
+      notify('No match found on MusicBrainz yet — try renaming as "Artist - Title".');
+      return;
+    }
+    setTracks((prev) =>
+      prev.map((t) =>
+        t.id === track.id
+          ? {
+              ...t,
+              title: meta.title || t.title,
+              artist: meta.artist || t.artist,
+              album: meta.album || t.album,
+              artworkUrl: meta.artworkUrl || t.artworkUrl,
+            }
+          : t,
+      ),
+    );
+    notify(`Updated "${meta.title || track.title}"${meta.artworkUrl ? ' with album cover.' : '.'}`);
   };
 
   const handleDeleteTrack = async (track: Track) => {
@@ -1307,21 +1369,40 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                                 : t.sourceType === 'url'
                                   ? t.provider === 'archive'
                                     ? ' · Open Archive'
-                                    : t.provider === 'hearthis'
-                                      ? ' · hearthis.at'
-                                      : t.provider === 'audius'
-                                        ? ' · Audius'
-                                        : ' · Stream'
+                                    : t.provider === 'radio'
+                                      ? ' · Live Radio'
+                                      : t.provider === 'jamendo'
+                                        ? ' · Jamendo'
+                                        : t.provider === 'hearthis'
+                                          ? ' · hearthis.at'
+                                          : t.provider === 'audius'
+                                            ? ' · Audius'
+                                            : ' · Stream'
                                   : t.sourceType === 'metadata-only'
                                     ? ' · Mood Synth'
                                     : ''}
                             </div>
                           </div>
                         </button>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="font-mono tabular-nums text-xs text-[#9494A0]">
-                            {t.duration > 0 ? formatTime(t.duration) : 'Full'}
+                        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                          <span
+                            className={`font-mono tabular-nums text-[11px] sm:text-xs ${
+                              t.isLiveStream ? 'text-[#E6D5B8]' : 'text-[#9494A0]'
+                            }`}
+                          >
+                            {t.isLiveStream ? 'LIVE' : t.duration > 0 ? formatTime(t.duration) : 'Full'}
                           </span>
+                          {t.sourceType === 'local' && (
+                            <button
+                              type="button"
+                              onClick={() => handleAutoTagTrack(t)}
+                              title="Fetch metadata & cover art from MusicBrainz"
+                              aria-label={`Auto-tag ${t.title} with MusicBrainz`}
+                              className="p-1.5 text-[#9494A0]/80 hover:text-[#E6D5B8] cursor-pointer"
+                            >
+                              <Sparks width={15} height={15} />
+                            </button>
+                          )}
                           {t.sourceType !== 'starter' && (
                             <button
                               type="button"

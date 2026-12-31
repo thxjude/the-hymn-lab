@@ -196,7 +196,7 @@ export function LandingWebsite({ onLaunchApp }: Props) {
                 <MusicDoubleNote width={20} height={20} className="text-[#E6D5B8]" />
                 <h3 className="text-sm font-semibold text-[#F4F4F6]">Full-Length Streaming</h3>
                 <p className="text-xs text-[#9494A0] leading-relaxed">
-                  Open-license Tamil &amp; English songs via Audius, hearthis.at &amp; Internet Archive plus your own private MP3/FLAC uploads.
+                  Open-license Tamil &amp; English songs and 24/7 live radio via Audius, Radio Browser, hearthis.at &amp; Internet Archive, plus private folder uploads with MusicBrainz artwork.
                 </p>
               </div>
               <div className="space-y-2">

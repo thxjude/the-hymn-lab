@@ -475,7 +475,7 @@ export class HymnAudioEngine {
   }
 
   private updatePositionState(force: boolean) {
-    if (!('mediaSession' in navigator) || this.isMoodLoop) return;
+    if (!('mediaSession' in navigator) || this.isMoodLoop || this.currentTrack?.isLiveStream) return;
     const now = performance.now();
     if (!force && now - this.lastPositionSyncMs < 1000) return;
     this.lastPositionSyncMs = now;
@@ -520,7 +520,15 @@ export class HymnAudioEngine {
   }
 
   private checkAutoAdvance(): boolean {
-    if (!this.playing || !this.currentTrack || this.hasTriggeredAutoNext || this.isMoodLoop) return false;
+    if (
+      !this.playing ||
+      !this.currentTrack ||
+      this.hasTriggeredAutoNext ||
+      this.isMoodLoop ||
+      this.currentTrack.isLiveStream
+    ) {
+      return false;
+    }
     const duration = this.getDuration();
     const time = this.getCurrentTime();
     if (duration <= 4) return false;

@@ -34,7 +34,8 @@ export interface Track {
   starterSynthId?: string;
   coverColor: string;
   artworkUrl?: string;
-  provider?: 'audius' | 'hearthis' | 'archive';
+  provider?: 'audius' | 'hearthis' | 'archive' | 'radio' | 'jamendo';
+  isLiveStream?: boolean;
   archiveId?: string;
   lrcLyrics?: string;
   bpm?: number;

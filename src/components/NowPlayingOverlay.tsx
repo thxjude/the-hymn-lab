@@ -152,13 +152,17 @@ export function NowPlayingOverlay({
       ? 'Mood Loop'
       : track.provider === 'audius'
         ? 'Audius'
-        : track.provider === 'hearthis'
-          ? 'hearthis.at'
-          : track.provider === 'archive'
-            ? 'Open Archive'
-            : track.sourceType === 'local'
-              ? 'Device Vault'
-              : null;
+        : track.provider === 'radio'
+          ? 'Live Radio'
+          : track.provider === 'jamendo'
+            ? 'Jamendo'
+            : track.provider === 'hearthis'
+              ? 'hearthis.at'
+              : track.provider === 'archive'
+                ? 'Open Archive'
+                : track.sourceType === 'local'
+                  ? 'Device Vault'
+                  : null;
 
   const lyricsContent = editingLyrics ? (
     <div className="space-y-3 flex-1 flex flex-col min-h-0">

@@ -16,6 +16,7 @@ import {
   discoverFullTracks,
   DiscoverPreset,
   fetchSearchSuggestions,
+  isJamendoConfigured,
   ProviderFilter,
   SearchSuggestion,
 } from '../lib/musicProviders';
@@ -136,6 +137,7 @@ export function DiscoverView({
         const { tracks, hasMore: moreAvailable, partialError } = await discoverFullTracks({
           query: q.length > 0 ? q : activePreset.query,
           archiveQuery: q.length > 0 ? q : activePreset.archiveQuery,
+          radioQuery: q.length > 0 ? q : activePreset.radioQuery,
           provider,
           page,
           signal: controller.signal,
@@ -304,8 +306,10 @@ export function DiscoverView({
           {([
             ['all', 'All Sources'],
             ['audius', 'Audius'],
+            ['radio', 'Live Radio'],
             ['hearthis', 'hearthis.at'],
             ['archive', 'Open Archive'],
+            ...(isJamendoConfigured ? ([['jamendo', 'Jamendo']] as Array<[ProviderFilter, string]>) : []),
           ] as Array<[ProviderFilter, string]>).map(([id, label]) => (
             <button
               key={id}
@@ -434,15 +438,23 @@ export function DiscoverView({
                       <span aria-hidden="true"> · </span>
                       {track.provider === 'archive'
                         ? 'Open Archive'
-                        : track.provider === 'hearthis'
-                          ? 'hearthis.at'
-                          : 'Audius'}
+                        : track.provider === 'radio'
+                          ? 'Live Radio'
+                          : track.provider === 'jamendo'
+                            ? 'Jamendo'
+                            : track.provider === 'hearthis'
+                              ? 'hearthis.at'
+                              : 'Audius'}
                     </div>
                   </div>
                 </button>
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="font-mono tabular-nums text-[11px] text-[#9494A0] hidden xs:inline">
-                    {track.duration > 0 ? formatTime(track.duration) : 'Full'}
+                  <span
+                    className={`font-mono tabular-nums text-[11px] hidden xs:inline ${
+                      track.isLiveStream ? 'text-[#E6D5B8]' : 'text-[#9494A0]'
+                    }`}
+                  >
+                    {track.isLiveStream ? 'LIVE' : track.duration > 0 ? formatTime(track.duration) : 'Full'}
                   </span>
                   <button
                     type="button"

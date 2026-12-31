@@ -29,7 +29,12 @@ interface Props {
   onClose: () => void;
   allTracks: Track[];
   allPlaylists: Playlist[];
-  onAddTracks: (newTracks: Track[], targetPlaylistTitle?: string, mood?: MoodId) => void;
+  onAddTracks: (
+    newTracks: Track[],
+    targetPlaylistTitle?: string,
+    mood?: MoodId,
+    autoTagUploaded?: boolean,
+  ) => void;
   onImportVault: (tracks: Track[], playlists: Playlist[]) => void;
   onNotify: (msg: string) => void;
 }
@@ -46,6 +51,7 @@ export function ImportShareModal({
   const [tab, setTab] = useState<Tab>('audio');
   const [defaultMood, setDefaultMood] = useState<MoodId>('calm');
   const [uploading, setUploading] = useState(false);
+  const [autoTag, setAutoTag] = useState(true);
 
   // Direct URL form
   const [urlTitle, setUrlTitle] = useState('');
@@ -60,18 +66,28 @@ export function ImportShareModal({
   const [importError, setImportError] = useState<string | null>(null);
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const playlistInputRef = useRef<HTMLInputElement | null>(null);
   const vaultInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
 
+  const isAudioFile = (file: File) =>
+    file.type.startsWith('audio/') ||
+    /\.(mp3|flac|wav|ogg|m4a|aac|webm|opus)$/i.test(file.name);
+
   const handleAudioFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const audioFiles = Array.from(files).filter(isAudioFile);
+    if (audioFiles.length === 0) {
+      onNotify('No supported audio files found in selection (MP3, FLAC, M4A, WAV, OGG).');
+      return;
+    }
     setUploading(true);
     try {
       const created: Track[] = [];
-      for (const file of Array.from(files)) {
-        const cleanName = file.name.replace(/\.(mp3|flac|wav|ogg|m4a|aac|webm)$/i, '');
+      for (const file of audioFiles) {
+        const cleanName = file.name.replace(/\.(mp3|flac|wav|ogg|m4a|aac|webm|opus)$/i, '');
         const parts = cleanName.split(' - ');
         const artist = parts.length >= 2 ? parts[0].trim() : 'Local Upload';
         const title = parts.length >= 2 ? parts.slice(1).join(' - ').trim() : cleanName;
@@ -91,8 +107,12 @@ export function ImportShareModal({
           addedAt: Date.now(),
         });
       }
-      onAddTracks(created);
-      onNotify(`Saved ${created.length} track${created.length > 1 ? 's' : ''} privately on this device.`);
+      onAddTracks(created, undefined, defaultMood, autoTag);
+      onNotify(
+        `Saved ${created.length} track${created.length > 1 ? 's' : ''} privately on this device${
+          autoTag ? ' — fetching album metadata & covers…' : '.'
+        }`,
+      );
       onClose();
     } catch {
       onNotify('Could not save audio file to browser vault.');
@@ -262,39 +282,78 @@ export function ImportShareModal({
           )}
 
           {tab === 'audio' && (
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                handleAudioFiles(e.dataTransfer.files);
-              }}
-              className="rounded-2xl border border-dashed border-white/15 bg-[#0A0A0C]/60 p-8 text-center"
-            >
-              <Upload width={28} height={28} className="mx-auto text-[#E6D5B8]" strokeWidth={1.5} />
-              <h3 className="mt-4 text-base font-medium text-[#F4F4F6]">
-                {uploading ? 'Saving audio to device vault…' : 'Drop audio files here'}
-              </h3>
-              <p className="mt-1.5 text-xs text-[#9494A0] max-w-sm mx-auto">
-                Supports MP3, FLAC, WAV, OGG, and M4A. Tip: name files as{' '}
-                <span className="text-[#F4F4F6]/80">Artist - Title.mp3</span> for automatic tagging.
-              </p>
-              <input
-                ref={audioInputRef}
-                type="file"
-                accept="audio/*"
-                multiple
-                className="hidden"
-                onChange={(e) => handleAudioFiles(e.target.files)}
-              />
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => audioInputRef.current?.click()}
-                className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] transition-colors cursor-pointer disabled:opacity-50"
+            <div className="space-y-4">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleAudioFiles(e.dataTransfer.files);
+                }}
+                className="rounded-2xl border border-dashed border-white/15 bg-[#0A0A0C]/60 p-6 sm:p-8 text-center"
               >
-                <Plus width={15} height={15} />
-                Choose Audio Files
-              </button>
+                <Upload width={28} height={28} className="mx-auto text-[#E6D5B8]" strokeWidth={1.5} />
+                <h3 className="mt-4 text-base font-medium text-[#F4F4F6]">
+                  {uploading ? 'Saving audio to device vault…' : 'Drop audio files or choose a whole folder'}
+                </h3>
+                <p className="mt-1.5 text-xs text-[#9494A0] max-w-sm mx-auto">
+                  Supports MP3, FLAC, WAV, OGG, M4A, and OPUS. Tip: name files{' '}
+                  <span className="text-[#F4F4F6]/80">Artist - Title.mp3</span> for clean auto-tagging.
+                </p>
+                <input
+                  ref={audioInputRef}
+                  type="file"
+                  accept="audio/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => handleAudioFiles(e.target.files)}
+                />
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  accept="audio/*"
+                  multiple
+                  {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  className="hidden"
+                  onChange={(e) => handleAudioFiles(e.target.files)}
+                />
+                <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => audioInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus width={15} height={15} />
+                    Choose Audio Files
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#1A1A20] border border-white/12 text-[#F4F4F6] text-xs font-medium hover:border-[#E6D5B8]/40 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload width={14} height={14} />
+                    Upload Folder
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-4 rounded-xl bg-[#0A0A0C]/70 border border-white/8 px-4 py-3 cursor-pointer">
+                <div>
+                  <div className="text-xs font-medium text-[#F4F4F6]">
+                    Auto-tag &amp; fetch album covers (MusicBrainz)
+                  </div>
+                  <div className="text-[11px] text-[#9494A0]">
+                    Looks up official artist, album title, and Cover Art Archive thumbnail after upload.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={autoTag}
+                  onChange={(e) => setAutoTag(e.target.checked)}
+                  className="accent-[#E6D5B8] h-4 w-4 shrink-0 cursor-pointer"
+                />
+              </label>
             </div>
           )}
 
