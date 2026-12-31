@@ -16,7 +16,7 @@ const AUDIUS_APP = 'thehymnlab';
 const HEARTHIS_BASE = 'https://api-v2.hearthis.at';
 const RADIO_BASE = 'https://de1.api.radio-browser.info/json/stations/search';
 
-export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'youtube';
+export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'youtube' | 'spotify';
 export type DiscoverPreset =
   | 'trending'
   | 'tamil'

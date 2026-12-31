@@ -152,15 +152,17 @@ export function NowPlayingOverlay({
       ? 'Audius'
       : track.provider === 'youtube'
         ? 'YouTube Music'
-        : track.provider === 'radio'
-          ? 'Live Radio'
-          : track.provider === 'hearthis'
-            ? 'hearthis.at'
-            : track.provider === 'archive'
-              ? 'Open Archive'
-              : track.sourceType === 'local'
-                ? 'Device Vault'
-                : null;
+        : track.provider === 'spotify'
+          ? 'Spotify'
+          : track.provider === 'radio'
+            ? 'Live Radio'
+            : track.provider === 'hearthis'
+              ? 'hearthis.at'
+              : track.provider === 'archive'
+                ? 'Open Archive'
+                : track.sourceType === 'local'
+                  ? 'Device Vault'
+                  : null;
 
   const lyricsContent = editingLyrics ? (
     <div className="space-y-3 flex-1 flex flex-col min-h-0">

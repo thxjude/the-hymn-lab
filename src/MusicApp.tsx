@@ -80,6 +80,7 @@ import { HearTogetherView } from './components/HearTogetherView';
 import { DiscoverView } from './components/DiscoverView';
 import { StudioLabView } from './components/StudioLabView';
 import { YouTubeEmbedPlayer } from './components/YouTubeEmbedPlayer';
+import { SpotifyEmbedPlayer } from './components/SpotifyEmbedPlayer';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -130,6 +131,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [activeYouTubeTrack, setActiveYouTubeTrack] = useState<Track | null>(null);
+  const [activeSpotifyTrack, setActiveSpotifyTrack] = useState<Track | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [qrState, setQrState] = useState<{
     open: boolean;
@@ -282,11 +284,20 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
       }
       if (track.youtubeId) {
         audioEngine.pause();
+        setActiveSpotifyTrack(null);
         setPlaybackError(null);
         setActiveYouTubeTrack(track);
         return;
       }
+      if (track.spotifyId) {
+        audioEngine.pause();
+        setActiveYouTubeTrack(null);
+        setPlaybackError(null);
+        setActiveSpotifyTrack(track);
+        return;
+      }
       setActiveYouTubeTrack(null);
+      setActiveSpotifyTrack(null);
       if (options?.applyMoodAmbient && settings.autoAmbientWithMood) {
         const preset = MOOD_MAP[track.mood]?.ambientPreset;
         if (preset) {
@@ -1447,13 +1458,15 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                                       ? ' · Open Archive'
                                       : t.provider === 'youtube'
                                         ? ' · YouTube Music'
-                                        : t.provider === 'radio'
-                                          ? ' · Live Radio'
-                                          : t.provider === 'hearthis'
-                                            ? ' · hearthis.at'
-                                            : t.provider === 'audius'
-                                              ? ' · Audius'
-                                              : ' · Stream'
+                                        : t.provider === 'spotify'
+                                          ? ' · Spotify'
+                                          : t.provider === 'radio'
+                                            ? ' · Live Radio'
+                                            : t.provider === 'hearthis'
+                                              ? ' · hearthis.at'
+                                              : t.provider === 'audius'
+                                                ? ' · Audius'
+                                                : ' · Stream'
                                     : t.sourceType === 'metadata-only'
                                       ? ' · Needs audio'
                                       : ''}
@@ -1853,6 +1866,30 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
       <YouTubeEmbedPlayer
         track={activeYouTubeTrack}
         onClose={() => setActiveYouTubeTrack(null)}
+        onPlayAlternative={(match, list) => {
+          setTracks((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            const fresh = list.filter((x) => !seen.has(x.id));
+            return [...prev, ...fresh];
+          });
+          playTrackNow(match, { nextQueueIds: list.map((x) => x.id) });
+        }}
+        onNotify={notify}
+      />
+
+      {/* Official Spotify Embed Player */}
+      <SpotifyEmbedPlayer
+        track={activeSpotifyTrack}
+        onClose={() => setActiveSpotifyTrack(null)}
+        onPlayAlternative={(match, list) => {
+          setTracks((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            const fresh = list.filter((x) => !seen.has(x.id));
+            return [...prev, ...fresh];
+          });
+          playTrackNow(match, { nextQueueIds: list.map((x) => x.id) });
+        }}
+        onNotify={notify}
       />
 
       {/* Quiet Toast Notification (non-blocking, safe-area aware) */}

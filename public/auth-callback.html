@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spotify Authorization</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #0a0a0c;
+        color: #f4f4f6;
+        font-family: system-ui, -apple-system, sans-serif;
+        font-size: 14px;
+        text-align: center;
+        padding: 24px;
+      }
+      p {
+        color: #9494a0;
+        max-width: 340px;
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="status">Completing Spotify sign-in…</p>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var error = params.get('error');
+        var code = params.get('code');
+        var state = params.get('state');
+        var statusEl = document.getElementById('status');
+
+        var payload = error
+          ? { type: 'OAUTH_AUTH_ERROR', error: error }
+          : code
+            ? { type: 'OAUTH_PKCE_CODE', code: code, state: state }
+            : { type: 'OAUTH_AUTH_ERROR', error: 'Missing authorization code' };
+
+        if (window.opener && window.opener !== window) {
+          window.opener.postMessage(payload, window.location.origin);
+          if (statusEl) {
+            statusEl.textContent = error
+              ? 'Authorization cancelled. You can close this window.'
+              : 'Connected to Spotify. Closing window…';
+          }
+          window.setTimeout(function () {
+            window.close();
+          }, 150);
+        } else if (statusEl) {
+          statusEl.textContent = error
+            ? 'Spotify sign-in was cancelled. Return to the hymn lab tab.'
+            : 'Return to the hymn lab tab to finish connecting.';
+        }
+      })();
+    </script>
+  </body>
+</html>

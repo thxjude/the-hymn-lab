@@ -22,6 +22,21 @@ import {
   SearchSuggestion,
 } from '../lib/musicProviders';
 import { createYouTubeTrackFromId, extractYouTubeId, isYouTubeConfigured } from '../lib/youtubeMusic';
+import {
+  buildSpotifyAuthorizeUrl,
+  createSpotifyTrackFromEntity,
+  disconnectSpotify,
+  exchangeSpotifyCode,
+  extractSpotifyEntity,
+  getSpotifyRateStatus,
+  getSpotifyRedirectUri,
+  isSpotifyConfigured,
+  isTrustedOAuthOrigin,
+  loadSpotifySession,
+  searchSpotifyTracks,
+  SpotifyRateStatus,
+  SpotifySession,
+} from '../lib/spotify';
 import { MOOD_MAP } from '../lib/moods';
 import { formatTime } from '../lib/lrc';
 
@@ -93,7 +108,72 @@ export function DiscoverView({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(-1);
   const [ytUrlInput, setYtUrlInput] = useState('');
+  const [spotifyUrlInput, setSpotifyUrlInput] = useState('');
+  const [spotifySession, setSpotifySession] = useState<SpotifySession | null>(() => loadSpotifySession());
+  const [spotifyConnecting, setSpotifyConnecting] = useState(false);
+  const [spotifyRate, setSpotifyRate] = useState<SpotifyRateStatus>(() => getSpotifyRateStatus());
+  const spotifyPopupRef = useRef<Window | null>(null);
+  const spotifyPollRef = useRef<number | null>(null);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const stopSpotifyPolling = () => {
+    if (spotifyPollRef.current !== null) {
+      window.clearInterval(spotifyPollRef.current);
+      spotifyPollRef.current = null;
+    }
+  };
+
+  // Refresh Spotify per-user rate limit counter every second while on Spotify tab
+  useEffect(() => {
+    if (provider !== 'spotify') return;
+    setSpotifyRate(getSpotifyRateStatus(spotifySession?.user?.id));
+    const timer = window.setInterval(() => {
+      setSpotifyRate(getSpotifyRateStatus(spotifySession?.user?.id));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [provider, spotifySession?.user?.id]);
+
+  // Listen for strict same-origin Spotify PKCE popup callback
+  useEffect(() => {
+    const handleMessage = async (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!spotifyPopupRef.current || event.source !== spotifyPopupRef.current) return;
+
+      if (event.data?.type === 'OAUTH_PKCE_CODE' && typeof event.data.code === 'string') {
+        stopSpotifyPolling();
+        spotifyPopupRef.current = null;
+        try {
+          const session = await exchangeSpotifyCode(
+            event.data.code,
+            typeof event.data.state === 'string' ? event.data.state : null,
+          );
+          setSpotifySession(session);
+          setSpotifyRate(getSpotifyRateStatus(session.user?.id));
+          setErrorMsg(null);
+          setRefreshTick((t) => t + 1);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : 'Spotify authorization failed.');
+        } finally {
+          setSpotifyConnecting(false);
+        }
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopSpotifyPolling();
+        spotifyPopupRef.current = null;
+        setSpotifyConnecting(false);
+        setErrorMsg(
+          typeof event.data.error === 'string'
+            ? `Spotify sign-in cancelled: ${event.data.error}`
+            : 'Spotify sign-in failed.',
+        );
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopSpotifyPolling();
+    };
+  }, []);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -137,6 +217,21 @@ export function DiscoverView({
       setErrorMsg(null);
       try {
         const q = submittedQuery.trim();
+        if (provider === 'spotify') {
+          if (!spotifySession) {
+            setResults([]);
+            setHasMore(false);
+            setLoading(false);
+            setLoadingMore(false);
+            return;
+          }
+          const spQuery = q.length > 0 ? q : activePreset.query || 'chill music';
+          const tracks = await searchSpotifyTracks(spQuery, 16, controller.signal);
+          setResults(tracks);
+          setHasMore(false);
+          setSpotifyRate(getSpotifyRateStatus(spotifySession.user?.id));
+          return;
+        }
         const { tracks, hasMore: moreAvailable, partialError } = await discoverFullTracks({
           query: q.length > 0 ? q : activePreset.query,
           archiveQuery: q.length > 0 ? q : activePreset.archiveQuery,
@@ -154,7 +249,13 @@ export function DiscoverView({
         setErrorMsg(partialError);
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
-          setErrorMsg('Could not reach music sources right now. Tap Refresh to try again.');
+          if (provider === 'spotify') {
+            setSpotifySession(loadSpotifySession());
+            setSpotifyRate(getSpotifyRateStatus(spotifySession?.user?.id));
+            setErrorMsg(err instanceof Error ? err.message : 'Spotify search failed.');
+          } else {
+            setErrorMsg('Could not reach music sources right now. Tap Refresh to try again.');
+          }
         }
       } finally {
         setLoading(false);
@@ -164,11 +265,18 @@ export function DiscoverView({
 
     run();
     return () => controller.abort();
-  }, [isOnline, page, preset, provider, refreshTick, submittedQuery]);
+  }, [isOnline, page, preset, provider, refreshTick, spotifySession, submittedQuery]);
 
   const resetAndQuery = (nextQuery: string, nextPreset?: DiscoverPreset) => {
-    const maybeYtId = extractYouTubeId(nextQuery);
-    if (maybeYtId && /^https?:\/\//i.test(nextQuery.trim())) {
+    const trimmed = nextQuery.trim();
+    const spEntity = extractSpotifyEntity(trimmed);
+    if (spEntity) {
+      const spTrack = createSpotifyTrackFromEntity(spEntity);
+      onPlayTrack(spTrack, [spTrack, ...results]);
+      return;
+    }
+    const maybeYtId = extractYouTubeId(trimmed);
+    if (maybeYtId && /^https?:\/\//i.test(trimmed)) {
       const ytTrack = createYouTubeTrackFromId(maybeYtId, 'YouTube Music Track');
       onPlayTrack(ytTrack, [ytTrack, ...results]);
       return;
@@ -184,6 +292,50 @@ export function DiscoverView({
     const ytTrack = createYouTubeTrackFromId(ytId, 'YouTube Music Track');
     setYtUrlInput('');
     onPlayTrack(ytTrack, [ytTrack, ...results]);
+  };
+
+  const handlePlaySpotifyUrl = () => {
+    const entity = extractSpotifyEntity(spotifyUrlInput);
+    if (!entity) return;
+    const spTrack = createSpotifyTrackFromEntity(entity);
+    setSpotifyUrlInput('');
+    onPlayTrack(spTrack, [spTrack, ...results]);
+  };
+
+  const handleConnectSpotify = async () => {
+    if (!isSpotifyConfigured) {
+      setErrorMsg('Add VITE_SPOTIFY_CLIENT_ID in your environment variables to enable Spotify sign-in.');
+      return;
+    }
+    setErrorMsg(null);
+    setSpotifyConnecting(true);
+    try {
+      const url = await buildSpotifyAuthorizeUrl();
+      const popup = window.open(url, 'spotify_oauth_popup', 'width=520,height=720');
+      if (!popup) {
+        setSpotifyConnecting(false);
+        setErrorMsg('Popup blocked — please allow popups to connect Spotify.');
+        return;
+      }
+      spotifyPopupRef.current = popup;
+      stopSpotifyPolling();
+      spotifyPollRef.current = window.setInterval(() => {
+        if (!popup.closed) return;
+        stopSpotifyPolling();
+        spotifyPopupRef.current = null;
+        setSpotifyConnecting(false);
+      }, 500);
+    } catch (err) {
+      setSpotifyConnecting(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Could not open Spotify authorization.');
+    }
+  };
+
+  const handleDisconnectSpotify = () => {
+    disconnectSpotify();
+    setSpotifySession(null);
+    if (provider === 'spotify') setResults([]);
+    setSpotifyRate(getSpotifyRateStatus());
   };
 
   const applySuggestion = (sug: SearchSuggestion) => {
@@ -324,6 +476,7 @@ export function DiscoverView({
             ['all', 'All Sources'],
             ['audius', 'Audius'],
             ['youtube', 'YouTube Music'],
+            ['spotify', 'Spotify'],
             ['radio', 'Live Radio'],
             ['hearthis', 'hearthis.at'],
             ['archive', 'Open Archive'],
@@ -423,6 +576,80 @@ export function DiscoverView({
         </div>
       )}
 
+      {provider === 'spotify' && (
+        <div className="rounded-xl bg-[#121216] border border-white/10 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#F4F4F6]">
+              <MusicDoubleNote width={16} height={16} className="text-[#E6D5B8]" />
+              <span>Spotify Embed Player</span>
+              <span className="font-mono tabular-nums text-[10px] text-[#9494A0] border border-white/10 rounded px-1.5 py-0.5">
+                {spotifyRate.remainingMinute}/{spotifyRate.limitMinute} req · 1m
+                {spotifyRate.retryAfterSec > 0 ? ` · wait ${spotifyRate.retryAfterSec}s` : ''}
+              </span>
+            </div>
+
+            {spotifySession ? (
+              <div className="flex items-center gap-2 text-[11px]">
+                <span className="text-[#E6D5B8] truncate max-w-[160px]">
+                  {spotifySession.user?.displayName || 'Connected'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDisconnectSpotify}
+                  className="px-2.5 py-1 rounded-md border border-white/12 text-[#9494A0] hover:text-[#F4F4F6] cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConnectSpotify}
+                disabled={spotifyConnecting}
+                className="px-3.5 py-1.5 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-[11px] font-semibold hover:bg-[#f0e3cb] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {spotifyConnecting ? 'Connecting…' : 'Connect Spotify'}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Link width={14} height={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9494A0] pointer-events-none" />
+              <input
+                type="url"
+                value={spotifyUrlInput}
+                onChange={(e) => setSpotifyUrlInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handlePlaySpotifyUrl()}
+                placeholder="Paste any Spotify track, album, or playlist link…"
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#0A0A0C] border border-white/10 text-xs text-[#F4F4F6] focus:outline-none focus:border-[#E6D5B8]"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handlePlaySpotifyUrl}
+              disabled={!extractSpotifyEntity(spotifyUrlInput)}
+              className="px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-semibold hover:bg-[#f0e3cb] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            >
+              Play Link
+            </button>
+          </div>
+
+          <p className="text-[11px] text-[#9494A0] leading-relaxed">
+            {isSpotifyConfigured ? (
+              <>
+                Rate-limited per user ({spotifyRate.limitMinute}/min, {spotifyRate.limitHour}/hr, {spotifyRate.remainingHour} left this hour). Paste any Spotify link above to play immediately.
+              </>
+            ) : (
+              <>
+                Paste any <span className="font-mono text-[#F4F4F6]/80">open.spotify.com</span> link above to play immediately. To enable Spotify search, add <span className="font-mono text-[#F4F4F6]/80">VITE_SPOTIFY_CLIENT_ID</span> and register callback{' '}
+                <span className="font-mono text-[#F4F4F6]/80 break-all">{getSpotifyRedirectUri()}</span>.
+              </>
+            )}
+          </p>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="rounded-xl border border-amber-400/20 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
           {errorMsg}
@@ -447,7 +674,9 @@ export function DiscoverView({
         <div className="rounded-2xl border border-white/8 bg-[#121216]/50 p-12 text-center space-y-3">
           <MusicDoubleNote width={28} height={28} className="mx-auto text-[#9494A0]" />
           <p className="text-sm text-[#9494A0]">
-            No full-length tracks found for &ldquo;{submittedQuery || preset}&rdquo;. Try another artist or mood.
+            {provider === 'spotify' && !spotifySession
+              ? 'Connect your Spotify account above to search tracks, or paste any Spotify link to play right away.'
+              : `No full-length tracks found for “${submittedQuery || preset}”. Try another artist or mood.`}
           </p>
         </div>
       ) : (
@@ -492,11 +721,13 @@ export function DiscoverView({
                         ? 'Open Archive'
                         : track.provider === 'youtube'
                           ? 'YouTube Music'
-                          : track.provider === 'radio'
-                            ? 'Live Radio'
-                            : track.provider === 'hearthis'
-                              ? 'hearthis.at'
-                              : 'Audius'}
+                          : track.provider === 'spotify'
+                            ? 'Spotify'
+                            : track.provider === 'radio'
+                              ? 'Live Radio'
+                              : track.provider === 'hearthis'
+                                ? 'hearthis.at'
+                                : 'Audius'}
                     </div>
                   </div>
                 </button>

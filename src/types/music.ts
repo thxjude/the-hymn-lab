@@ -34,8 +34,10 @@ export interface Track {
   starterSynthId?: string;
   coverColor: string;
   artworkUrl?: string;
-  provider?: 'audius' | 'hearthis' | 'archive' | 'radio' | 'youtube';
+  provider?: 'audius' | 'hearthis' | 'archive' | 'radio' | 'youtube' | 'spotify';
   youtubeId?: string;
+  spotifyId?: string;
+  spotifyType?: 'track' | 'album' | 'playlist';
   isLiveStream?: boolean;
   archiveId?: string;
   lrcLyrics?: string;
