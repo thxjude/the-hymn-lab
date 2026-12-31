@@ -10,6 +10,7 @@ import {
   Plus,
   QrCode,
   Rain,
+  Scissor,
   Search,
   SkipNext,
   SkipPrev,
@@ -35,7 +36,7 @@ import {
 import { MOODS, MOOD_MAP } from './lib/moods';
 import { ZERO_AMBIENT } from './lib/ambientEngine';
 import { audioEngine } from './lib/audioEngine';
-import { deleteAudioBlob, getVaultUsageBytes } from './lib/audioDb';
+import { deleteAudioBlob, getVaultUsageBytes, probeAudioDuration, saveAudioBlob } from './lib/audioDb';
 import { capsuleToTracksAndPlaylist, decodeCapsuleFromHash } from './lib/capsule';
 import { formatTime } from './lib/lrc';
 import { resolveArchiveStream } from './lib/musicProviders';
@@ -77,6 +78,7 @@ import { QRShareModal } from './components/QRShareModal';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { HearTogetherView } from './components/HearTogetherView';
 import { DiscoverView } from './components/DiscoverView';
+import { StudioLabView } from './components/StudioLabView';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -86,9 +88,10 @@ function formatBytes(bytes: number): string {
 
 interface MusicAppProps {
   onBackToWebsite: () => void;
+  initialView?: AppView;
 }
 
-export function MusicApp({ onBackToWebsite }: MusicAppProps) {
+export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppProps) {
   const isOnline = useOnlineStatus();
 
   // Persistent local library state
@@ -98,7 +101,10 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
   const [vaultBytes, setVaultBytes] = useState(0);
 
   // Navigation & filtering
-  const [view, setView] = useState<AppView>('moods');
+  const [view, setView] = useState<AppView>(initialView);
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'local' | 'url' | 'starter'>('all');
   const [moodFilter, setMoodFilter] = useState<MoodId | 'all'>('all');
@@ -793,6 +799,29 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
     notify('Saved synced lyrics.');
   };
 
+  const handleSaveEditedAudio = async (blob: Blob, title: string, mood: MoodId) => {
+    const id = `studio-${Date.now()}`;
+    const blobKey = `blob-${id}`;
+    await saveAudioBlob(blobKey, blob);
+    const dur = await probeAudioDuration(blob);
+    const newTrack: Track = {
+      id,
+      title: title.slice(0, 120),
+      artist: 'Studio Lab Edit',
+      album: 'the hymn lab Studio',
+      duration: dur,
+      mood,
+      sourceType: 'local',
+      localBlobKey: blobKey,
+      coverColor: MOOD_MAP[mood].surfaceTint.replace('0.14', '1'),
+      addedAt: Date.now(),
+    };
+    setTracks((prev) => [newTrack, ...prev]);
+    setQueueIds((prev) => [newTrack.id, ...prev]);
+    refreshVaultUsage();
+    notify(`Saved "${newTrack.title}" to your Device Audio Vault.`);
+  };
+
   const handleAmbientChange = (next: AmbientLevels) => {
     setSettings((prev) => ({ ...prev, ambientLevels: next }));
   };
@@ -868,13 +897,14 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
           <span>the hymn lab</span>
         </button>
 
-        {/* Zone 2: 4 concise single-line player tabs (desktop) */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#9494A0]">
+        {/* Zone 2: 5 concise single-line tabs (desktop) */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#9494A0]">
           {([
             ['moods', 'Moods'],
             ['discover', 'Discover'],
+            ['studio', 'Studio'],
             ['library', 'Library'],
-            ['together', 'Hear Together'],
+            ['together', 'Together'],
           ] as Array<[AppView, string]>).map(([id, label]) => (
             <button
               key={id}
@@ -914,8 +944,8 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
 
       {/* Main Content Area */}
       <main
-        className={`flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 pt-6 md:pt-10 ${
-          currentTrack
+        className={`flex-1 w-full ${view === 'studio' ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 md:px-8 pt-6 md:pt-8 ${
+          currentTrack && view !== 'studio'
             ? 'pb-[calc(9.75rem+env(safe-area-inset-bottom))] md:pb-28'
             : 'pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12'
         }`}
@@ -1112,6 +1142,17 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
               setTracks((prev) => [cached, ...prev]);
               notify(`Saved "${cached.title}" to your Library.`);
             }}
+          />
+        )}
+
+        {/* --- VIEW: STUDIO LAB (AUDIO & VIDEO EDITOR) --- */}
+        {view === 'studio' && (
+          <StudioLabView
+            libraryTracks={tracks}
+            currentTrack={currentTrack}
+            isOnline={isOnline}
+            onSaveEditedAudio={handleSaveEditedAudio}
+            onNotify={notify}
           />
         )}
 
@@ -1507,8 +1548,8 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         )}
       </main>
 
-      {/* Docked Player Bar (Compact on mobile directly above bottom nav with safe-area offset) */}
-      {currentTrack && (
+      {/* Docked Player Bar (Hidden in Studio Lab so editor gets full vertical workspace) */}
+      {currentTrack && view !== 'studio' && (
         <div className="fixed left-0 right-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 z-30 bg-[#121216]/96 backdrop-blur-md border-t border-white/10">
           {playbackError && (
             <div className="px-4 py-1.5 text-[11px] text-rose-200 bg-rose-500/15 border-b border-rose-500/20 text-center">
@@ -1682,11 +1723,12 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         </div>
       )}
 
-      {/* Mobile Bottom Tab Bar — 4 pure player tabs */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#0A0A0C]/96 backdrop-blur-md border-t border-white/8 grid grid-cols-4 items-center">
+      {/* Mobile Bottom Tab Bar — 5 concise tabs */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#0A0A0C]/96 backdrop-blur-md border-t border-white/8 grid grid-cols-5 items-center">
         {([
           ['moods', 'Moods', HomeSimple],
           ['discover', 'Discover', Search],
+          ['studio', 'Studio', Scissor],
           ['library', 'Library', MusicDoubleNote],
           ['together', 'Together', Group],
         ] as Array<[AppView, string, typeof HomeSimple]>).map(([id, label, Icon]) => {

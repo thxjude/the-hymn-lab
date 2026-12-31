@@ -6,19 +6,24 @@ import {
   Group,
   MusicDoubleNote,
   Rain,
+  Scissor,
   ShareIos,
   ShieldCheck,
   SmartphoneDevice,
+  SoundHigh,
+  Sparks,
+  VideoCamera,
 } from 'iconoir-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface Props {
   onLaunchApp: () => void;
+  onLaunchStudio: () => void;
 }
 
 type SitePage = 'home' | 'terms' | 'privacy' | 'faq';
 
-export function LandingWebsite({ onLaunchApp }: Props) {
+export function LandingWebsite({ onLaunchApp, onLaunchStudio }: Props) {
   const [page, setPage] = useState<SitePage>('home');
   const [qrSvg, setQrSvg] = useState('');
 
@@ -124,6 +129,14 @@ export function LandingWebsite({ onLaunchApp }: Props) {
                   <PWAInstallButton />
                   <button
                     type="button"
+                    onClick={onLaunchStudio}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1A1A20] border border-[#E6D5B8]/40 text-sm font-medium text-[#E6D5B8] hover:bg-[#E6D5B8] hover:text-[#0A0A0C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Scissor width={16} height={16} />
+                    Open Studio
+                  </button>
+                  <button
+                    type="button"
                     onClick={onLaunchApp}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#121216] border border-white/15 text-sm font-medium text-[#F4F4F6] hover:border-[#E6D5B8]/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -190,6 +203,53 @@ export function LandingWebsite({ onLaunchApp }: Props) {
               </div>
             </section>
 
+            {/* Studio Lab Showcase */}
+            <section className="space-y-6 pt-10 border-t border-white/8">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                <div className="space-y-1.5 max-w-2xl">
+                  <div className="text-xs font-medium text-[#E6D5B8]">Studio Lab · Private Browser Editor</div>
+                  <h2 className="text-2xl md:text-3xl font-semibold text-[#F4F4F6]">
+                    Edit audio &amp; create lyric videos without leaving the app.
+                  </h2>
+                  <p className="text-sm text-[#9494A0] leading-relaxed">
+                    Trim, split, apply live studio effects, auto-fetch synced captions, and export Reels or WAV tracks 100% locally on your device — zero uploads, zero watermarks forced, zero cost.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onLaunchStudio}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-sm font-semibold hover:bg-[#f0e3cb] active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Scissor width={16} height={16} />
+                  Open Studio Lab
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="rounded-2xl bg-[#121216] border border-white/8 p-5 space-y-2.5">
+                  <SoundHigh width={20} height={20} className="text-[#E6D5B8]" />
+                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Audio Editor &amp; FX</h3>
+                  <p className="text-xs text-[#9494A0] leading-relaxed">
+                    Waveform trim, split &amp; middle cut, Undo/Redo, 8 presets (Slowed + Reverb, Lo-Fi Warm, Bass Boost, Reverse FX), live 3-band EQ, reverb, echo, stereo pan, fade, and 16-bit WAV export or Save to Vault.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#121216] border border-white/8 p-5 space-y-2.5">
+                  <VideoCamera width={20} height={20} className="text-[#E6D5B8]" />
+                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Video Studio</h3>
+                  <p className="text-xs text-[#9494A0] leading-relaxed">
+                    Compose 9:16 Reels, 1:1 Square, and 16:9 Wide videos with 8 cinema filters, brightness/contrast/blur/vignette, film grain, Ken Burns slow zoom, audio-reactive rings/bars/wave visualizers, and MP4/WebM export.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#121216] border border-white/8 p-5 space-y-2.5">
+                  <Sparks width={20} height={20} className="text-[#E6D5B8]" />
+                  <h3 className="text-sm font-semibold text-[#F4F4F6]">Connected Free APIs</h3>
+                  <p className="text-xs text-[#9494A0] leading-relaxed">
+                    Auto-fetch time-synced lyrics captions from <strong className="text-[#F4F4F6] font-medium">LRCLIB</strong>, free background soundtracks via <strong className="text-[#F4F4F6] font-medium">Audius</strong> &amp; <strong className="text-[#F4F4F6] font-medium">hearthis.at</strong>, and official album art from <strong className="text-[#F4F4F6] font-medium">MusicBrainz</strong>.
+                  </p>
+                </div>
+              </div>
+            </section>
+
             {/* What's Inside the App */}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 pt-10 border-t border-white/8">
               <div className="space-y-2">
@@ -233,13 +293,13 @@ export function LandingWebsite({ onLaunchApp }: Props) {
                 <strong className="text-[#F4F4F6]">No ads or tracking:</strong> the hymn lab does not include ad networks, tracking pixels, behavioral profiling, or data-selling SDKs.
               </p>
               <p>
-                <strong className="text-[#F4F4F6]">Local-first audio storage:</strong> Audio files you upload stay inside your own browser&rsquo;s IndexedDB storage on your device. They are never uploaded to our servers.
+                <strong className="text-[#F4F4F6]">Local-first audio &amp; Studio Lab:</strong> Audio files you upload and projects you edit in Studio Lab (trim, FX, filters, captions, WAV/video export) are processed 100% locally inside your browser. Nothing is uploaded to our servers.
               </p>
               <p>
                 <strong className="text-[#F4F4F6]">Optional cloud sync:</strong> If you voluntarily sign in to host a Hear Together room or publish a cloud playlist link, only lightweight metadata (display name, playlist title, track titles/URLs, room playback state) is stored in Supabase (PostgreSQL free tier) with Row-Level Security. You can leave rooms or sign out at any time.
               </p>
               <p>
-                <strong className="text-[#F4F4F6]">Third-party open catalogs:</strong> When searching full-length music inside the app, search queries go directly from your browser to public APIs (Audius, hearthis.at, and Internet Archive) without passing through any ad intermediary.
+                <strong className="text-[#F4F4F6]">Third-party open catalogs:</strong> When searching music, lyrics, or cover art inside the app, queries go directly from your browser to public APIs (Audius, hearthis.at, Radio Browser, Internet Archive, LRCLIB, and MusicBrainz) without passing through any ad intermediary.
               </p>
             </div>
           </article>
@@ -286,6 +346,12 @@ export function LandingWebsite({ onLaunchApp }: Props) {
                 <h2 className="text-sm font-semibold text-[#F4F4F6]">Does music keep playing when my screen locks?</h2>
                 <p className="text-xs text-[#9494A0] leading-relaxed">
                   Yes. Installing the PWA registers native Media Session controls on both Android and iOS so you can play, pause, skip, and seek right from your lock screen.
+                </p>
+              </div>
+              <div className="py-5 space-y-1.5">
+                <h2 className="text-sm font-semibold text-[#F4F4F6]">How does Studio Lab export videos and audio for free?</h2>
+                <p className="text-xs text-[#9494A0] leading-relaxed">
+                  Studio Lab uses your browser&rsquo;s built-in Web Audio and Canvas MediaRecorder engines, so trimming, EQ/reverb effects, synced LRCLIB lyrics captions, filters, and MP4/WebM or WAV exports run privately on your device with zero server charges.
                 </p>
               </div>
               <div className="py-5 space-y-1.5">

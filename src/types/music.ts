@@ -145,7 +145,7 @@ export interface RoomQueueItem {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type AppView = 'moods' | 'discover' | 'library' | 'together';
+export type AppView = 'moods' | 'discover' | 'library' | 'studio' | 'together';
 
 export interface PlayerSettings {
   volume: number;
