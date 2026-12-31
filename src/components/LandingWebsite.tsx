@@ -38,19 +38,53 @@ export function LandingWebsite({ onLaunchApp }: Props) {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0C] text-[#F4F4F6] flex flex-col">
+    <div className="min-h-[100dvh] bg-[#0A0A0C] text-[#F4F4F6] flex flex-col">
       {/* Strict 3-Zone Top Bar — Website Only (No Player Chrome) */}
-      <header className="sticky top-0 z-30 h-16 px-5 md:px-10 border-b border-white/8 bg-[#0A0A0C]/90 backdrop-blur-md flex items-center justify-between gap-8 pt-safe">
-        <button
-          type="button"
-          onClick={() => setPage('home')}
-          className="inline-flex items-center gap-2.5 text-lg font-display font-semibold tracking-tight text-[#F4F4F6] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <img src="/logo-mark.png" alt="the hymn lab" className="w-7 h-7 object-contain" />
-          the hymn lab
-        </button>
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0A0A0C]/90 backdrop-blur-md pt-safe">
+        <div className="h-16 px-4 sm:px-6 md:px-10 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => setPage('home')}
+            className="inline-flex items-center gap-2.5 text-base sm:text-lg font-display font-semibold tracking-tight text-[#F4F4F6] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <img src="/logo-mark.png" alt="the hymn lab" className="w-7 h-7 object-contain" />
+            the hymn lab
+          </button>
 
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#9494A0]">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#9494A0]">
+            {([
+              ['home', 'Install'],
+              ['privacy', 'Privacy'],
+              ['terms', 'Terms'],
+              ['faq', 'FAQ'],
+            ] as Array<[SitePage, string]>).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setPage(id)}
+                className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  page === id ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={onLaunchApp}
+              className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Open App
+              <ArrowRight width={14} height={14} />
+            </button>
+          </div>
+        </div>
+
+        {/* Compact mobile page links */}
+        <nav className="md:hidden flex items-center gap-5 px-4 pb-2.5 text-xs font-medium overflow-x-auto no-scrollbar">
           {([
             ['home', 'Install'],
             ['privacy', 'Privacy'],
@@ -61,28 +95,17 @@ export function LandingWebsite({ onLaunchApp }: Props) {
               key={id}
               type="button"
               onClick={() => setPage(id)}
-              className={`whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                page === id ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
+              className={`whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer ${
+                page === id ? 'text-[#E6D5B8]' : 'text-[#9494A0]'
               }`}
             >
               {label}
             </button>
           ))}
         </nav>
-
-        <div className="flex items-center shrink-0">
-          <button
-            type="button"
-            onClick={onLaunchApp}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Open App
-            <ArrowRight width={14} height={14} />
-          </button>
-        </div>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-5 md:px-10 py-12 md:py-20">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 md:px-10 py-10 md:py-20">
         {page === 'home' && (
           <div className="space-y-20">
             {/* Hero: Install PWA + Launch App */}

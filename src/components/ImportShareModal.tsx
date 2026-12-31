@@ -192,20 +192,20 @@ export function ImportShareModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-t-3xl md:rounded-2xl bg-[#121216] border border-white/10 overflow-hidden"
+        className="w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-t-3xl md:rounded-2xl bg-[#121216] border border-white/10 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 pt-5 pb-4 border-b border-white/8 flex items-start justify-between gap-4">
+        <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-white/8 flex items-start justify-between gap-4 shrink-0">
           <div>
-            <h2 className="text-xl font-semibold text-[#F4F4F6]">Add Music & Import Playlists</h2>
+            <h2 className="text-lg sm:text-xl font-semibold text-[#F4F4F6]">Add Music &amp; Import</h2>
             <p className="mt-1 text-xs text-[#9494A0]">
-              Files stay privately on your device for $0 cost. No uploads leave your browser.
+              Files stay privately on your device. No uploads leave your browser.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9494A0] hover:text-[#F4F4F6] hover:bg-white/5 cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#9494A0] hover:text-[#F4F4F6] hover:bg-white/5 cursor-pointer shrink-0"
             aria-label="Close modal"
           >
             <Xmark width={20} height={20} />
@@ -213,8 +213,8 @@ export function ImportShareModal({
         </div>
 
         {/* Segmented Tabs */}
-        <div className="px-6 pt-4">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0A0A0C] border border-white/6">
+        <div className="px-5 sm:px-6 pt-4 shrink-0">
+          <div className="flex sm:grid sm:grid-cols-4 gap-1 p-1 rounded-xl bg-[#0A0A0C] border border-white/6 overflow-x-auto no-scrollbar">
             {([
               ['audio', 'Upload'],
               ['url', 'Stream URL'],
@@ -225,7 +225,7 @@ export function ImportShareModal({
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === id
                     ? 'bg-[#1A1A20] text-[#F4F4F6]'
                     : 'text-[#9494A0] hover:text-[#F4F4F6]'
@@ -237,7 +237,7 @@ export function ImportShareModal({
           </div>
         </div>
 
-        <div className="p-6 overflow-y-auto flex-1 space-y-5">
+        <div className="p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-y-auto flex-1 space-y-5">
           {/* Default Mood selector for Audio / URL / Import */}
           {tab !== 'vault' && (
             <div className="flex items-center justify-between gap-4 flex-wrap">

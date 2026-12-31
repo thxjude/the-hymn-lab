@@ -141,7 +141,7 @@ export function QRShareModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-t-3xl md:rounded-2xl bg-[#121216] border border-white/10 p-6 pb-8 md:pb-6"
+        className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl md:rounded-2xl bg-[#121216] border border-white/10 p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] md:pb-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-4 md:hidden" />

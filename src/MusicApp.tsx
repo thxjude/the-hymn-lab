@@ -106,8 +106,9 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(tracks[0]?.id ?? null);
   const [queueIds, setQueueIds] = useState<string[]>(() => tracks.map((t) => t.id));
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(tracks[0]?.duration ?? 210);
+  const [duration, setDuration] = useState(tracks[0]?.duration ?? 12);
   const [muted, setMuted] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
@@ -379,11 +380,13 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         setCurrentTime(snap.currentTime);
         if (snap.duration > 0) setDuration(snap.duration);
         setIsPlaying(snap.isPlaying);
+        setIsBuffering(snap.isBuffering);
         if (snap.error) setPlaybackError(snap.error);
       },
       onTrackEnded: () => nextRef.current(),
       onMediaAction: (action, value) => {
-        if (action === 'play' || action === 'pause') toggleRef.current();
+        if (action === 'play') audioEngine.resume();
+        if (action === 'pause') audioEngine.pause();
         if (action === 'next') nextRef.current();
         if (action === 'prev') prevRef.current();
         if (action === 'seek' && typeof value === 'number') seekRef.current(value);
@@ -783,9 +786,9 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
   }, [libraryFilter, moodFilter, searchQuery, selectedPlaylist, trackMap, tracks]);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0C] text-[#F4F4F6] flex flex-col">
+    <div className="min-h-[100dvh] bg-[#0A0A0C] text-[#F4F4F6] flex flex-col">
       {/* Strict 3-Zone Top Bar — Pure Player App */}
-      <header className="sticky top-0 z-30 h-16 px-4 md:px-8 border-b border-white/8 bg-[#0A0A0C]/90 backdrop-blur-md flex items-center justify-between gap-6 pt-safe">
+      <header className="sticky top-0 z-30 min-h-[64px] px-3.5 sm:px-6 md:px-8 border-b border-white/8 bg-[#0A0A0C]/92 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-6 pt-safe">
         {/* Zone 1: Single-line brand mark */}
         <button
           type="button"
@@ -793,14 +796,14 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
             setView('moods');
             setSelectedPlaylistId(null);
           }}
-          className="inline-flex items-center gap-2.5 text-lg font-display font-semibold tracking-tight text-[#F4F4F6] whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 text-base sm:text-lg font-display font-semibold tracking-tight text-[#F4F4F6] whitespace-nowrap shrink-0 cursor-pointer"
         >
           <img
             src="/logo-mark.png"
             alt="the hymn lab"
-            className="w-7 h-7 object-contain"
+            className="w-7 h-7 object-contain shrink-0"
           />
-          the hymn lab
+          <span>the hymn lab</span>
         </button>
 
         {/* Zone 2: 4 concise single-line player tabs (desktop) */}
@@ -825,29 +828,36 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         </nav>
 
         {/* Zone 3: Quiet Website Link + Primary Action */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onBackToWebsite}
             title="Website, Install & Terms"
             aria-label="Open website, install guide, and terms"
-            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-white/10 text-[#9494A0] hover:text-[#F4F4F6] hover:border-white/25 transition-colors cursor-pointer"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-white/10 text-[#9494A0] hover:text-[#F4F4F6] hover:border-white/25 active:scale-95 transition-all cursor-pointer"
           >
             <Globe width={16} height={16} />
           </button>
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus width={15} height={15} strokeWidth={2} />
-            Add Music
+            <span className="hidden sm:inline">Add Music</span>
+            <span className="sm:hidden">Add</span>
           </button>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 pt-6 md:pt-10 pb-40 md:pb-32">
+      <main
+        className={`flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 pt-6 md:pt-10 ${
+          currentTrack
+            ? 'pb-[calc(9.75rem+env(safe-area-inset-bottom))] md:pb-28'
+            : 'pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-12'
+        }`}
+      >
         {!isOnline && (
           <div className="mb-6 rounded-xl border border-amber-400/20 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
             Offline mode active — playing from your device vault, starter moods, and cached shell.
@@ -1020,6 +1030,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
             isOnline={isOnline}
             currentTrackId={currentTrackId}
             isPlaying={isPlaying}
+            isBuffering={isBuffering}
             savedTrackIds={savedTrackIds}
             onTogglePlay={handleTogglePlay}
             onPlayTrack={(track, list) => {
@@ -1195,7 +1206,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                     className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#121216] border border-white/10 text-xs text-[#F4F4F6] placeholder:text-[#9494A0]/60 focus:outline-none focus:border-[#E6D5B8]"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 rounded-lg bg-[#121216] border border-white/8 overflow-x-auto">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-[#121216] border border-white/8 overflow-x-auto no-scrollbar">
                   {([
                     ['all', 'All'],
                     ['local', 'Uploaded'],
@@ -1206,7 +1217,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                       key={id}
                       type="button"
                       onClick={() => setLibraryFilter(id)}
-                      className={`px-2.5 py-1 rounded-md text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-3 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 cursor-pointer ${
                         libraryFilter === id ? 'bg-[#1A1A20] text-[#F4F4F6] font-medium' : 'text-[#9494A0] hover:text-[#F4F4F6]'
                       }`}
                     >
@@ -1217,7 +1228,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
               </div>
 
               {/* Mood Filter Row */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
                 <button
                   type="button"
                   onClick={() => setMoodFilter('all')}
@@ -1415,23 +1426,23 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         )}
       </main>
 
-      {/* Docked Player Bar (Compact on mobile directly above bottom nav) */}
+      {/* Docked Player Bar (Compact on mobile directly above bottom nav with safe-area offset) */}
       {currentTrack && (
-        <div className="fixed left-0 right-0 bottom-16 md:bottom-0 z-30 bg-[#121216]/95 backdrop-blur-md border-t border-white/10">
+        <div className="fixed left-0 right-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-0 z-30 bg-[#121216]/96 backdrop-blur-md border-t border-white/10">
           {playbackError && (
-            <div className="px-4 py-1 text-[11px] text-rose-200 bg-rose-500/15 border-b border-rose-500/20 text-center">
+            <div className="px-4 py-1.5 text-[11px] text-rose-200 bg-rose-500/15 border-b border-rose-500/20 text-center">
               {playbackError}
             </div>
           )}
           {/* Thin top progress strip on mobile */}
           <div className="h-[2px] w-full bg-white/8 md:hidden">
             <div
-              className="h-full bg-[#E6D5B8] transition-all duration-150"
+              className="h-full bg-[#E6D5B8] transition-[width] duration-200"
               style={{ width: `${Math.min(100, (currentTime / Math.max(1, duration)) * 100)}%` }}
             />
           </div>
 
-          <div className="max-w-7xl mx-auto h-16 md:h-20 px-4 md:px-6 flex items-center justify-between gap-4">
+          <div className="max-w-7xl mx-auto h-16 md:h-20 px-3.5 sm:px-4 md:px-6 flex items-center justify-between gap-3 md:gap-4">
             {/* Track Info (tap to expand full Now Playing sanctuary) */}
             <button
               type="button"
@@ -1481,7 +1492,9 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                   type="button"
                   onClick={handleTogglePlay}
                   aria-label={isPlaying ? 'Pause' : 'Play'}
-                  className="w-9 h-9 rounded-full bg-[#E6D5B8] text-[#0A0A0C] flex items-center justify-center hover:bg-[#f0e3cb] cursor-pointer"
+                  className={`w-10 h-10 rounded-full bg-[#E6D5B8] text-[#0A0A0C] flex items-center justify-center hover:bg-[#f0e3cb] active:scale-95 transition-all cursor-pointer ${
+                    isBuffering ? 'opacity-80 animate-pulse' : ''
+                  }`}
                 >
                   {isPlaying ? <Pause width={17} height={17} strokeWidth={2} /> : <Play width={17} height={17} strokeWidth={2} />}
                 </button>
@@ -1569,7 +1582,9 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                 type="button"
                 onClick={handleTogglePlay}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-[#E6D5B8] text-[#0A0A0C] cursor-pointer"
+                className={`md:hidden min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-[#E6D5B8] text-[#0A0A0C] active:scale-95 transition-all cursor-pointer ${
+                  isBuffering ? 'opacity-80 animate-pulse' : ''
+                }`}
               >
                 {isPlaying ? <Pause width={17} height={17} strokeWidth={2} /> : <Play width={17} height={17} strokeWidth={2} />}
               </button>
@@ -1577,7 +1592,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
                 type="button"
                 onClick={handleNext}
                 aria-label="Next track"
-                className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center text-[#9494A0] hover:text-[#F4F4F6] cursor-pointer"
+                className="md:hidden min-h-[42px] min-w-[42px] flex items-center justify-center text-[#9494A0] hover:text-[#F4F4F6] active:scale-95 transition-all cursor-pointer"
               >
                 <SkipNext width={18} height={18} />
               </button>
@@ -1587,7 +1602,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
       )}
 
       {/* Mobile Bottom Tab Bar — 4 pure player tabs */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 pb-safe bg-[#0A0A0C]/95 backdrop-blur-md border-t border-white/8 grid grid-cols-4 items-center">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#0A0A0C]/96 backdrop-blur-md border-t border-white/8 grid grid-cols-4 items-center">
         {([
           ['moods', 'Moods', HomeSimple],
           ['discover', 'Discover', Search],
@@ -1600,7 +1615,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
               key={id}
               type="button"
               onClick={() => setView(id)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 active:scale-95 transition-all cursor-pointer ${
                 active ? 'text-[#E6D5B8]' : 'text-[#9494A0]'
               }`}
             >
@@ -1617,6 +1632,7 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         onClose={() => setNowPlayingOpen(false)}
         track={currentTrack}
         isPlaying={isPlaying}
+        isBuffering={isBuffering}
         currentTime={currentTime}
         duration={duration}
         settings={settings}
@@ -1677,11 +1693,11 @@ export function MusicApp({ onBackToWebsite }: MusicAppProps) {
         onNotify={notify}
       />
 
-      {/* Quiet Toast Notification */}
+      {/* Quiet Toast Notification (non-blocking, safe-area aware) */}
       {toast && (
         <div
           role="status"
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[90vw] rounded-xl bg-[#1A1A20] border border-white/15 px-4 py-2.5 text-xs font-medium text-[#F4F4F6] shadow-xl"
+          className="pointer-events-none fixed top-[calc(4.5rem+env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] max-w-[90vw] rounded-xl bg-[#1A1A20]/95 backdrop-blur-md border border-white/15 px-4 py-2.5 text-xs font-medium text-[#F4F4F6] shadow-xl text-center"
         >
           {toast}
         </div>

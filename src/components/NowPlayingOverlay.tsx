@@ -18,7 +18,6 @@ import {
   SeaWaves,
 } from 'iconoir-react';
 import {
-  AmbientLevels,
   PlayerSettings,
   ReactionKind,
   RepeatMode,
@@ -34,6 +33,7 @@ interface Props {
   onClose: () => void;
   track: Track | null;
   isPlaying: boolean;
+  isBuffering?: boolean;
   currentTime: number;
   duration: number;
   settings: PlayerSettings;
@@ -77,6 +77,7 @@ export function NowPlayingOverlay({
   onClose,
   track,
   isPlaying,
+  isBuffering = false,
   currentTime,
   duration,
   settings,
@@ -96,24 +97,49 @@ export function NowPlayingOverlay({
   floatingReactions,
   onSendReaction,
 }: Props) {
-  const [panelTab, setPanelTab] = useState<'lyrics' | 'audio'>('lyrics');
+  const [mobileTab, setMobileTab] = useState<'player' | 'lyrics' | 'audio'>('player');
+  const [desktopTab, setDesktopTab] = useState<'lyrics' | 'audio'>('lyrics');
   const [editingLyrics, setEditingLyrics] = useState(false);
   const [draftLrc, setDraftLrc] = useState('');
+  const [vizSize, setVizSize] = useState(260);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const lrcLines = useMemo(() => parseLrc(track?.lrcLyrics), [track?.lrcLyrics]);
   const activeIndex = useMemo(() => getActiveLyricIndex(lrcLines, currentTime), [lrcLines, currentTime]);
 
   useEffect(() => {
-    if (activeLineRef.current && panelTab === 'lyrics' && !editingLyrics) {
+    const updateSize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      if (w < 380 || h < 660) setVizSize(196);
+      else if (w < 768) setVizSize(236);
+      else setVizSize(284);
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
+  useEffect(() => {
+    if (activeLineRef.current && !editingLyrics && (desktopTab === 'lyrics' || mobileTab === 'lyrics')) {
       activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeIndex, panelTab, editingLyrics]);
+  }, [activeIndex, desktopTab, mobileTab, editingLyrics]);
 
   useEffect(() => {
     setEditingLyrics(false);
     setDraftLrc(track?.lrcLyrics ?? '');
   }, [track?.id]);
+
+  // Prevent background body scroll when full-screen overlay is open
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [open]);
 
   if (!open || !track) return null;
 
@@ -121,8 +147,186 @@ export function NowPlayingOverlay({
   const cycleRepeat = (): RepeatMode =>
     settings.repeatMode === 'off' ? 'all' : settings.repeatMode === 'all' ? 'one' : 'off';
 
+  const sourceLabel =
+    track.sourceType === 'starter'
+      ? 'Mood Loop'
+      : track.provider === 'audius'
+        ? 'Audius'
+        : track.provider === 'hearthis'
+          ? 'hearthis.at'
+          : track.provider === 'archive'
+            ? 'Open Archive'
+            : track.sourceType === 'local'
+              ? 'Device Vault'
+              : null;
+
+  const lyricsContent = editingLyrics ? (
+    <div className="space-y-3 flex-1 flex flex-col min-h-0">
+      <textarea
+        value={draftLrc}
+        onChange={(e) => setDraftLrc(e.target.value)}
+        rows={10}
+        placeholder="[00:00.00] Line one&#10;[00:12.50] Line two"
+        className="w-full flex-1 rounded-xl bg-[#121216] border border-white/10 p-4 text-xs font-mono text-[#F4F4F6] focus:outline-none focus:border-[#E6D5B8] leading-relaxed"
+      />
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setEditingLyrics(false)}
+          className="px-4 py-2 rounded-lg text-xs text-[#9494A0] hover:text-[#F4F4F6] cursor-pointer"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onSaveLyrics(track.id, draftLrc);
+            setEditingLyrics(false);
+          }}
+          className="px-5 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] cursor-pointer"
+        >
+          Save Lyrics
+        </button>
+      </div>
+    </div>
+  ) : lrcLines.length > 0 ? (
+    <div className="overflow-y-auto flex-1 space-y-4 pr-2 py-3">
+      {lrcLines.map((line, idx) => {
+        const isActive = idx === activeIndex;
+        return (
+          <button
+            key={`${line.timeSec}-${idx}`}
+            ref={isActive ? activeLineRef : null}
+            type="button"
+            onClick={() => onSeek(line.timeSec)}
+            className={`block w-full text-left transition-all duration-200 cursor-pointer ${
+              isActive
+                ? 'text-xl md:text-2xl font-medium text-[#F4F4F6]'
+                : idx < activeIndex
+                  ? 'text-base md:text-lg text-[#9494A0]/50 hover:text-[#F4F4F6]/80'
+                  : 'text-base md:text-lg text-[#9494A0]/75 hover:text-[#F4F4F6]'
+            }`}
+          >
+            {line.text}
+          </button>
+        );
+      })}
+    </div>
+  ) : (
+    <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4">
+      <p className="text-sm text-[#9494A0]">No synced lyrics attached to this track yet.</p>
+      <button
+        type="button"
+        onClick={() => {
+          setDraftLrc(track.lrcLyrics ?? '');
+          setEditingLyrics(true);
+        }}
+        className="mt-4 px-4 py-2.5 rounded-lg bg-[#1A1A20] border border-white/10 text-xs font-medium text-[#F4F4F6] hover:border-[#E6D5B8]/40 cursor-pointer"
+      >
+        Paste .lrc Lyrics
+      </button>
+    </div>
+  );
+
+  const audioSettingsContent = (
+    <div className="space-y-6 overflow-y-auto flex-1 pr-1 py-1">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between text-sm">
+          <span>Crossfade</span>
+          <span className="font-mono tabular-nums text-xs text-[#E6D5B8]">
+            {settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec}s`}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={12}
+          step={1}
+          value={settings.crossfadeSec}
+          onChange={(e) => onUpdateSettings({ crossfadeSec: Number(e.target.value) })}
+          className="hymn-slider w-full"
+        />
+        <p className="text-xs text-[#9494A0]">
+          Smoothly blends tracks on desktop. Mobile uses a single native deck for uninterrupted lock-screen audio.
+        </p>
+      </div>
+
+      <label className="flex items-center justify-between gap-4 py-3 border-y border-white/8 cursor-pointer">
+        <div>
+          <div className="text-sm font-medium text-[#F4F4F6]">Gapless Playback</div>
+          <div className="text-xs text-[#9494A0]">Eliminates silent gaps between consecutive tracks.</div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.gaplessEnabled}
+          onChange={(e) => onUpdateSettings({ gaplessEnabled: e.target.checked })}
+          className="accent-[#E6D5B8] h-5 w-5 cursor-pointer shrink-0"
+        />
+      </label>
+
+      <label className="flex items-center justify-between gap-4 pb-3 border-b border-white/8 cursor-pointer">
+        <div>
+          <div className="text-sm font-medium text-[#F4F4F6]">Auto-Match Ambient Mood</div>
+          <div className="text-xs text-[#9494A0]">Applies gentle atmospheric layers when starting a mood.</div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.autoAmbientWithMood}
+          onChange={(e) => onUpdateSettings({ autoAmbientWithMood: e.target.checked })}
+          className="accent-[#E6D5B8] h-5 w-5 cursor-pointer shrink-0"
+        />
+      </label>
+
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="inline-flex items-center gap-2 text-sm font-medium text-[#F4F4F6]">
+            <Clock width={17} height={17} className="text-[#E6D5B8]" />
+            Sleep Timer
+          </div>
+          {sleepMode !== 'off' && (
+            <span className="font-mono tabular-nums text-xs text-[#E6D5B8]">
+              {sleepMode === 'track'
+                ? 'Fades at track end'
+                : sleepRemainingSec !== null
+                  ? formatTime(sleepRemainingSec)
+                  : ''}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {SLEEP_OPTIONS.map((opt) => {
+            const active =
+              (opt.value === 'off' && sleepMode === 'off') ||
+              (opt.value === 'track' && sleepMode === 'track') ||
+              (typeof opt.value === 'number' &&
+                sleepMode === 'timer' &&
+                sleepRemainingSec !== null &&
+                Math.ceil(sleepRemainingSec / 60) === opt.value);
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={() => onSetSleepTimer(opt.value)}
+                className={`px-3.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#E6D5B8] text-[#0A0A0C] border-[#E6D5B8]'
+                    : 'bg-[#121216] text-[#9494A0] border-white/10 hover:text-[#F4F4F6]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-xs text-[#9494A0]">
+          Gradually fades audio to silence over 8 seconds before pausing.
+        </p>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="fixed inset-0 z-50 bg-[#0A0A0C] text-[#F4F4F6] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 h-[100dvh] bg-[#0A0A0C] text-[#F4F4F6] flex flex-col overflow-hidden">
       {/* Subtle mood ambient gradient */}
       <div
         className="pointer-events-none fixed inset-0 opacity-45"
@@ -132,7 +336,7 @@ export function NowPlayingOverlay({
       />
 
       {/* Floating live Hear Together reactions */}
-      <div className="pointer-events-none fixed bottom-28 right-8 md:right-16 z-50 flex flex-col items-end gap-2">
+      <div className="pointer-events-none fixed bottom-28 right-6 md:right-16 z-50 flex flex-col items-end gap-2">
         {floatingReactions.map((rx) => {
           const def = REACTION_BUTTONS.find((b) => b.kind === rx.kind);
           if (!def) return null;
@@ -150,19 +354,19 @@ export function NowPlayingOverlay({
       </div>
 
       {/* Header */}
-      <header className="relative z-10 flex items-center justify-between px-5 md:px-10 h-16 border-b border-white/6 pt-safe">
+      <header className="relative z-10 flex items-center justify-between px-4 md:px-10 min-h-[60px] border-b border-white/6 pt-safe shrink-0">
         <button
           type="button"
           onClick={onClose}
-          className="inline-flex items-center gap-2 text-xs text-[#9494A0] hover:text-[#F4F4F6] min-h-[44px] pr-3 cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-xs text-[#9494A0] hover:text-[#F4F4F6] min-h-[44px] pr-3 cursor-pointer"
         >
           <NavArrowDown width={20} height={20} />
           Back
         </button>
 
-        <div className="text-center min-w-0 px-4">
+        <div className="text-center min-w-0 px-2">
           <div className="text-xs text-[#9494A0] truncate">
-            {inRoom && roomName ? `Hear Together · ${roomName}` : `Mood · ${mood.label}`}
+            {inRoom && roomName ? `Room · ${roomName}` : `Mood · ${mood.label}`}
           </div>
         </div>
 
@@ -176,61 +380,69 @@ export function NowPlayingOverlay({
         </button>
       </header>
 
+      {/* Mobile Tab Switcher */}
+      <div className="relative z-10 lg:hidden px-4 pt-3 pb-2 shrink-0">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#121216] border border-white/8">
+          {([
+            ['player', 'Player'],
+            ['lyrics', 'Lyrics'],
+            ['audio', 'Audio & Timer'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setMobileTab(id)}
+              className={`py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                mobileTab === id
+                  ? 'bg-[#1A1A20] text-[#F4F4F6]'
+                  : 'text-[#9494A0]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Main Content */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-5 md:px-12 py-6 md:py-10">
-        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center min-h-full">
+      <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-5 md:px-12 py-4 lg:py-8 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <div className="max-w-6xl mx-auto h-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           {/* Left: Visualizer + Track Info + Transport */}
-          <div className="lg:col-span-6 flex flex-col items-center text-center">
+          <div
+            className={`lg:col-span-6 flex-col items-center justify-center text-center h-full ${
+              mobileTab === 'player' ? 'flex' : 'hidden lg:flex'
+            }`}
+          >
             <ConcentricVisualizer
               accentHex={mood.accentHex}
               isPlaying={isPlaying}
               artworkUrl={track.artworkUrl}
-              size={typeof window !== 'undefined' && window.innerWidth < 420 ? 220 : 284}
+              size={vizSize}
             />
 
-            <div className="mt-6 max-w-md w-full">
-              <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-[#F4F4F6] truncate">
+            <div className="mt-5 max-w-md w-full px-1">
+              <h1 className="text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight text-[#F4F4F6] truncate">
                 {track.title}
               </h1>
-              <p className="mt-1.5 text-sm text-[#9494A0] truncate">
+              <p className="mt-1 text-sm text-[#9494A0] truncate">
                 {track.artist}
-                <span aria-hidden="true"> · </span>
-                {track.album || mood.label}
-                {track.sourceType === 'starter' && (
+                {sourceLabel && (
                   <>
                     <span aria-hidden="true"> · </span>
-                    Mood Synth
-                  </>
-                )}
-                {track.provider === 'audius' && (
-                  <>
-                    <span aria-hidden="true"> · </span>
-                    Audius
-                  </>
-                )}
-                {track.provider === 'hearthis' && (
-                  <>
-                    <span aria-hidden="true"> · </span>
-                    hearthis.at
-                  </>
-                )}
-                {track.provider === 'archive' && (
-                  <>
-                    <span aria-hidden="true"> · </span>
-                    Open Archive
+                    {sourceLabel}
                   </>
                 )}
               </p>
             </div>
 
             {/* Seek Bar */}
-            <div className="mt-6 w-full max-w-md space-y-2">
+            <div className="mt-5 w-full max-w-md space-y-1">
               <input
                 type="range"
                 min={0}
-                max={Math.max(1, duration || 210)}
+                max={Math.max(1, duration || 12)}
                 step={0.1}
-                value={Math.min(currentTime, duration || 210)}
+                value={Math.min(currentTime, duration || 12)}
                 onChange={(e) => onSeek(parseFloat(e.target.value))}
                 aria-label="Playback position"
                 className="hymn-slider w-full"
@@ -242,7 +454,7 @@ export function NowPlayingOverlay({
             </div>
 
             {/* Transport */}
-            <div className="mt-5 flex items-center justify-center gap-4 md:gap-6">
+            <div className="mt-4 flex items-center justify-center gap-3 sm:gap-5">
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ shuffleEnabled: !settings.shuffleEnabled })}
@@ -256,26 +468,28 @@ export function NowPlayingOverlay({
               <button
                 type="button"
                 onClick={onPrev}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-[#F4F4F6] hover:bg-white/5 cursor-pointer"
+                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full text-[#F4F4F6] hover:bg-white/5 active:scale-95 transition-transform cursor-pointer"
                 aria-label="Previous track"
               >
-                <SkipPrev width={24} height={24} />
+                <SkipPrev width={25} height={25} />
               </button>
               <button
                 type="button"
                 onClick={onTogglePlay}
-                className="h-14 w-14 flex items-center justify-center rounded-full bg-[#E6D5B8] text-[#0A0A0C] hover:bg-[#f0e3cb] active:scale-95 transition-transform cursor-pointer"
+                className={`h-16 w-16 flex items-center justify-center rounded-full bg-[#E6D5B8] text-[#0A0A0C] hover:bg-[#f0e3cb] active:scale-95 transition-all cursor-pointer ${
+                  isBuffering ? 'opacity-80 animate-pulse' : ''
+                }`}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
               >
-                {isPlaying ? <Pause width={24} height={24} strokeWidth={2} /> : <Play width={24} height={24} strokeWidth={2} />}
+                {isPlaying ? <Pause width={26} height={26} strokeWidth={2} /> : <Play width={26} height={26} strokeWidth={2} />}
               </button>
               <button
                 type="button"
                 onClick={onNext}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-[#F4F4F6] hover:bg-white/5 cursor-pointer"
+                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full text-[#F4F4F6] hover:bg-white/5 active:scale-95 transition-transform cursor-pointer"
                 aria-label="Next track"
               >
-                <SkipNext width={24} height={24} />
+                <SkipNext width={25} height={25} />
               </button>
               <button
                 type="button"
@@ -289,16 +503,20 @@ export function NowPlayingOverlay({
               </button>
             </div>
 
+            {isBuffering && (
+              <div className="mt-2 text-[11px] text-[#E6D5B8]">Loading audio…</div>
+            )}
+
             {/* Live Room Reaction Bar */}
             {inRoom && onSendReaction && (
-              <div className="mt-7 pt-5 border-t border-white/8 flex items-center justify-center gap-2">
+              <div className="mt-5 pt-4 border-t border-white/8 flex items-center justify-center gap-2.5">
                 {REACTION_BUTTONS.map(({ kind, label, Icon }) => (
                   <button
                     key={kind}
                     type="button"
                     onClick={() => onSendReaction(kind)}
                     title={`Send ${label}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full border border-white/10 bg-[#121216] text-[#9494A0] hover:text-[#E6D5B8] hover:border-[#E6D5B8]/40 transition-colors cursor-pointer"
+                    className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full border border-white/10 bg-[#121216] text-[#9494A0] hover:text-[#E6D5B8] hover:border-[#E6D5B8]/40 active:scale-95 transition-all cursor-pointer"
                   >
                     <Icon width={17} height={17} />
                   </button>
@@ -307,30 +525,54 @@ export function NowPlayingOverlay({
             )}
           </div>
 
-          {/* Right: Synced Lyrics & Playback Tuning */}
-          <div className="lg:col-span-6 flex flex-col max-h-[58vh] lg:max-h-[68vh]">
-            <div className="flex items-center justify-between border-b border-white/8 pb-3 mb-4">
+          {/* Mobile Lyrics View */}
+          <div className={`lg:hidden flex-col h-full min-h-0 ${mobileTab === 'lyrics' ? 'flex' : 'hidden'}`}>
+            <div className="flex items-center justify-between border-b border-white/8 pb-3 mb-2 shrink-0">
+              <div className="text-sm font-medium text-[#F4F4F6] truncate pr-2">{track.title}</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftLrc(track.lrcLyrics ?? '');
+                  setEditingLyrics((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs text-[#9494A0] hover:text-[#E6D5B8] min-h-[36px] shrink-0 cursor-pointer"
+              >
+                <EditPencil width={14} height={14} />
+                {editingLyrics ? 'Done' : 'Edit .lrc'}
+              </button>
+            </div>
+            {lyricsContent}
+          </div>
+
+          {/* Mobile Audio & Sleep Timer View */}
+          <div className={`lg:hidden flex-col h-full min-h-0 ${mobileTab === 'audio' ? 'flex' : 'hidden'}`}>
+            {audioSettingsContent}
+          </div>
+
+          {/* Desktop Right Column: Synced Lyrics & Playback Tuning */}
+          <div className="hidden lg:flex lg:col-span-6 flex-col max-h-[68vh] min-h-0">
+            <div className="flex items-center justify-between border-b border-white/8 pb-3 mb-4 shrink-0">
               <div className="flex items-center gap-5">
                 <button
                   type="button"
-                  onClick={() => setPanelTab('lyrics')}
+                  onClick={() => setDesktopTab('lyrics')}
                   className={`text-sm font-medium transition-colors cursor-pointer ${
-                    panelTab === 'lyrics' ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
+                    desktopTab === 'lyrics' ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
                   }`}
                 >
                   Synced Lyrics
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPanelTab('audio')}
+                  onClick={() => setDesktopTab('audio')}
                   className={`text-sm font-medium transition-colors cursor-pointer ${
-                    panelTab === 'audio' ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
+                    desktopTab === 'audio' ? 'text-[#F4F4F6]' : 'text-[#9494A0] hover:text-[#F4F4F6]'
                   }`}
                 >
-                  Crossfade & Timer
+                  Crossfade &amp; Timer
                 </button>
               </div>
-              {panelTab === 'lyrics' && (
+              {desktopTab === 'lyrics' && (
                 <button
                   type="button"
                   onClick={() => {
@@ -345,158 +587,7 @@ export function NowPlayingOverlay({
               )}
             </div>
 
-            {panelTab === 'lyrics' ? (
-              editingLyrics ? (
-                <div className="space-y-3 flex-1 flex flex-col">
-                  <textarea
-                    value={draftLrc}
-                    onChange={(e) => setDraftLrc(e.target.value)}
-                    rows={12}
-                    placeholder="[00:00.00] Line one&#10;[00:12.50] Line two"
-                    className="w-full flex-1 rounded-xl bg-[#121216] border border-white/10 p-4 text-xs font-mono text-[#F4F4F6] focus:outline-none focus:border-[#E6D5B8] leading-relaxed"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSaveLyrics(track.id, draftLrc);
-                      setEditingLyrics(false);
-                    }}
-                    className="self-end px-5 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium hover:bg-[#f0e3cb] cursor-pointer"
-                  >
-                    Save Lyrics
-                  </button>
-                </div>
-              ) : lrcLines.length > 0 ? (
-                <div className="overflow-y-auto space-y-4 pr-2 py-4">
-                  {lrcLines.map((line, idx) => {
-                    const isActive = idx === activeIndex;
-                    return (
-                      <button
-                        key={`${line.timeSec}-${idx}`}
-                        ref={isActive ? activeLineRef : null}
-                        type="button"
-                        onClick={() => onSeek(line.timeSec)}
-                        className={`block w-full text-left transition-all duration-200 cursor-pointer ${
-                          isActive
-                            ? 'text-xl md:text-2xl font-medium text-[#F4F4F6]'
-                            : idx < activeIndex
-                              ? 'text-base md:text-lg text-[#9494A0]/55 hover:text-[#F4F4F6]/80'
-                              : 'text-base md:text-lg text-[#9494A0]/80 hover:text-[#F4F4F6]'
-                        }`}
-                      >
-                        {line.text}
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center text-center py-12">
-                  <p className="text-sm text-[#9494A0]">No synced lyrics attached to this track yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => setEditingLyrics(true)}
-                    className="mt-4 px-4 py-2 rounded-lg bg-[#1A1A20] border border-white/10 text-xs font-medium text-[#F4F4F6] hover:border-[#E6D5B8]/40 cursor-pointer"
-                  >
-                    Paste .lrc Lyrics
-                  </button>
-                </div>
-              )
-            ) : (
-              <div className="space-y-6 overflow-y-auto pr-1">
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between text-sm">
-                    <span>Crossfade</span>
-                    <span className="font-mono tabular-nums text-xs text-[#E6D5B8]">
-                      {settings.crossfadeSec === 0 ? 'Off' : `${settings.crossfadeSec}s`}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={12}
-                    step={1}
-                    value={settings.crossfadeSec}
-                    onChange={(e) => onUpdateSettings({ crossfadeSec: Number(e.target.value) })}
-                    className="hymn-slider w-full"
-                  />
-                  <p className="text-xs text-[#9494A0]">
-                    Smoothly blends outgoing and incoming decks with zero abrupt cuts.
-                  </p>
-                </div>
-
-                <label className="flex items-center justify-between gap-4 py-3 border-y border-white/8 cursor-pointer">
-                  <div>
-                    <div className="text-sm font-medium text-[#F4F4F6]">Gapless Playback</div>
-                    <div className="text-xs text-[#9494A0]">Eliminates silent gaps between consecutive tracks.</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.gaplessEnabled}
-                    onChange={(e) => onUpdateSettings({ gaplessEnabled: e.target.checked })}
-                    className="accent-[#E6D5B8] h-4 w-4 cursor-pointer"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-4 pb-3 border-b border-white/8 cursor-pointer">
-                  <div>
-                    <div className="text-sm font-medium text-[#F4F4F6]">Auto-Match Ambient Mood</div>
-                    <div className="text-xs text-[#9494A0]">Applies gentle atmospheric layers when starting a mood.</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoAmbientWithMood}
-                    onChange={(e) => onUpdateSettings({ autoAmbientWithMood: e.target.checked })}
-                    className="accent-[#E6D5B8] h-4 w-4 cursor-pointer"
-                  />
-                </label>
-
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="inline-flex items-center gap-2 text-sm font-medium text-[#F4F4F6]">
-                      <Clock width={17} height={17} className="text-[#E6D5B8]" />
-                      Sleep Timer
-                    </div>
-                    {sleepMode !== 'off' && (
-                      <span className="font-mono tabular-nums text-xs text-[#E6D5B8]">
-                        {sleepMode === 'track'
-                          ? 'Fades at track end'
-                          : sleepRemainingSec !== null
-                            ? formatTime(sleepRemainingSec)
-                            : ''}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {SLEEP_OPTIONS.map((opt) => {
-                      const active =
-                        (opt.value === 'off' && sleepMode === 'off') ||
-                        (opt.value === 'track' && sleepMode === 'track') ||
-                        (typeof opt.value === 'number' &&
-                          sleepMode === 'timer' &&
-                          sleepRemainingSec !== null &&
-                          Math.ceil(sleepRemainingSec / 60) === opt.value);
-                      return (
-                        <button
-                          key={String(opt.value)}
-                          type="button"
-                          onClick={() => onSetSleepTimer(opt.value)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                            active
-                              ? 'bg-[#E6D5B8] text-[#0A0A0C] border-[#E6D5B8]'
-                              : 'bg-[#121216] text-[#9494A0] border-white/10 hover:text-[#F4F4F6]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="text-xs text-[#9494A0]">
-                    Gradually fades audio to silence over 8 seconds before pausing.
-                  </p>
-                </div>
-              </div>
-            )}
+            {desktopTab === 'lyrics' ? lyricsContent : audioSettingsContent}
           </div>
         </div>
       </div>

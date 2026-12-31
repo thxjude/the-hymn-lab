@@ -5,16 +5,19 @@ import { MOOD_MAP } from './moods';
 import { resolveArchiveStream } from './musicProviders';
 
 /**
- * Mobile-first Dual-Deck Audio Engine for the hymn lab:
- * - Native HTML5 <audio> decks connect directly to OS audio output (NEVER hijacked into
- *   Web Audio createMediaElementSource), ensuring reliable background & lock-screen
- *   playback on both iOS Safari/PWA and Android Chrome/PWA.
- * - Sets navigator.audioSession.type = 'playback' (iOS 17+) for lock-screen & mute-switch continuity.
- * - Native <audio> 'ended' / 'timeupdate' / 'play' / 'pause' events drive auto-next and
- *   Media Session updates even when requestAnimationFrame is suspended while locked.
- * - Silent looping WAV keep-alive element keeps the OS lock-screen session alive during
- *   procedural Web Audio starter mood synths.
- * - AmbientSynthEngine layers Rain, Vinyl, Wind, Thunder, and Warm Drone via Web Audio.
+ * Rock-Solid Mobile-First Audio Engine for the hymn lab:
+ * - ALL tracks — including starter mood pads, Audius, hearthis.at, Open Archive,
+ *   local uploads, and direct stream URLs — play through real DOM-mounted HTML5
+ *   <audio> elements connected directly to OS audio output (NEVER routed through
+ *   AudioContext.createMediaElementSource). This guarantees continuous background
+ *   and lock-screen playback on Android Chrome/Edge/Brave and iOS Safari/PWA.
+ * - Starter mood pads are synthesized once into seamless looping 16-bit PCM WAV
+ *   Blob URLs so they play natively on the lock screen with zero AudioContext needed.
+ * - Sets navigator.audioSession.type = 'playback' (iOS 17+) for lock-screen continuity.
+ * - Uses a single persistent active deck on mobile/background so OS media session
+ *   stays blessed across auto-advancing tracks.
+ * - Emits throttled UI updates (~4 Hz) ONLY while playing (zero 60fps root re-renders)
+ *   for silky-smooth scrolling, lower battery use, and instant touch response.
  */
 
 export interface EngineSnapshot {
@@ -25,46 +28,100 @@ export interface EngineSnapshot {
   error: string | null;
 }
 
-interface SynthSession {
-  gain: GainNode;
-  cleanup: () => void;
-  startTimeMs: number;
-  offsetSec: number;
-  paused: boolean;
-}
-
 interface Deck {
   audio: HTMLAudioElement;
   objectUrl: string | null;
   trackId: string | null;
-  level: number; // 0..1 logical crossfade level
+  isBlobUrlReusable: boolean;
+  level: number;
   fadeTimer: number | null;
 }
 
-/** Generate a tiny ~0.5s silent PCM WAV data URL for iOS/Android synth keep-alive. */
-function createSilentWavUrl(): string {
-  const sampleRate = 8000;
-  const numSamples = 4000;
+const moodWavCache = new Map<MoodId, string>();
+
+/**
+ * Generates a warm, seamless 12-second looping 16-bit PCM WAV Blob URL for any mood.
+ * Because it is real audible PCM audio inside a native DOM <audio> element, it plays
+ * reliably when the phone screen locks or the app is backgrounded — unlike live Web Audio
+ * oscillators which iOS Safari and Android Chrome suspend immediately on lock.
+ */
+function getOrCreateMoodWavUrl(moodId: MoodId): string {
+  const existing = moodWavCache.get(moodId);
+  if (existing) return existing;
+
+  const mood = MOOD_MAP[moodId] ?? MOOD_MAP.calm;
+  const sampleRate = 22050;
+  const durationSec = 12;
+  const numSamples = sampleRate * durationSec;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
+
   const writeStr = (offset: number, str: string) => {
     for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
   };
+
   writeStr(0, 'RIFF');
   view.setUint32(4, 36 + numSamples * 2, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeStr(36, 'data');
   view.setUint32(40, numSamples * 2, true);
+
+  // Quantize each voice frequency to an integer number of cycles over durationSec
+  // so the loop wraps with zero clicks or pops.
+  const voices = mood.baseChordHz.map((hz, idx) => {
+    const rawFreq = idx === 0 ? hz * 0.5 : hz;
+    const cycles = Math.max(1, Math.round(rawFreq * durationSec));
+    const amp = idx === 0 ? 0.32 : 0.14;
+    return {
+      omega: (2 * Math.PI * cycles) / durationSec,
+      harmonicOmega: (2 * Math.PI * cycles * 2) / durationSec,
+      amp,
+      phase: idx * 0.7,
+    };
+  });
+
+  // Gentle breathing LFO quantized to 1 or 2 full cycles
+  const lfoCycles = moodId === 'uplift' ? 2 : 1;
+  const lfoOmega = (2 * Math.PI * lfoCycles) / durationSec;
+  const shimmerCycles = Math.max(1, Math.round((mood.baseChordHz[mood.baseChordHz.length - 1] * 2) * durationSec));
+  const shimmerOmega = (2 * Math.PI * shimmerCycles) / durationSec;
+  const bellFreqScale = moodId === 'uplift' ? 0.06 : 0.035;
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const breath = 0.72 + 0.28 * Math.sin(lfoOmega * t - Math.PI / 2);
+
+    let sample = 0;
+    for (let v = 0; v < voices.length; v++) {
+      const voice = voices[v];
+      sample += Math.sin(voice.omega * t + voice.phase) * voice.amp;
+      if (v % 2 === 1) {
+        sample += Math.sin(voice.harmonicOmega * t + voice.phase) * (voice.amp * 0.16);
+      }
+    }
+
+    // Soft periodic bell swell twice per 12s loop
+    const bellEnvA = Math.exp(-Math.pow((t - 3.0) / 1.4, 2));
+    const bellEnvB = Math.exp(-Math.pow((t - 9.0) / 1.6, 2));
+    sample += Math.sin(shimmerOmega * t) * (bellEnvA + bellEnvB * 0.75) * bellFreqScale;
+
+    // Gentle soft saturation & safe headroom
+    const shaped = Math.tanh(sample * breath * 0.85) * 0.72;
+    view.setInt16(44 + i * 2, Math.max(-32767, Math.min(32767, Math.round(shaped * 32767))), true);
+  }
+
   const blob = new Blob([buffer], { type: 'audio/wav' });
-  return URL.createObjectURL(blob);
+  const url = URL.createObjectURL(blob);
+  moodWavCache.set(moodId, url);
+  return url;
 }
 
 function enablePlaybackAudioSession() {
@@ -74,8 +131,38 @@ function enablePlaybackAudioSession() {
       nav.audioSession.type = 'playback';
     }
   } catch {
-    // Not supported on this browser — safe to ignore
+    // Safe to ignore on browsers without AudioSession API
   }
+}
+
+function isLikelyMobile(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+/**
+ * Mounts an <audio> element directly into document.body (visually hidden, never display:none)
+ * so mobile WebKit/Chromium treat it as a real media element eligible for lock-screen playback.
+ */
+function createDomAudioElement(id: string): HTMLAudioElement {
+  const audio = document.createElement('audio');
+  audio.id = id;
+  audio.preload = 'auto';
+  audio.controls = false;
+  audio.setAttribute('playsinline', '');
+  audio.setAttribute('webkit-playsinline', '');
+  audio.setAttribute('aria-hidden', 'true');
+  audio.style.position = 'fixed';
+  audio.style.width = '1px';
+  audio.style.height = '1px';
+  audio.style.opacity = '0';
+  audio.style.pointerEvents = 'none';
+  audio.style.left = '-10px';
+  audio.style.top = '-10px';
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.appendChild(audio);
+  }
+  return audio;
 }
 
 export class HymnAudioEngine {
@@ -86,12 +173,10 @@ export class HymnAudioEngine {
   private freqData: Uint8Array<ArrayBuffer> | null = null;
   private decks: [Deck, Deck];
   private activeDeckIndex: 0 | 1 = 0;
-  private synth: SynthSession | null = null;
-  private keepAliveAudio: HTMLAudioElement | null = null;
-  private keepAliveUrl: string | null = null;
   private ambient = new AmbientSynthEngine();
 
   private currentTrack: Track | null = null;
+  private isMoodLoop = false;
   private playing = false;
   private buffering = false;
   private lastError: string | null = null;
@@ -102,24 +187,36 @@ export class HymnAudioEngine {
   private gapless = true;
   private crossfading = false;
   private ambientLevels: AmbientLevels = { ...ZERO_AMBIENT };
-  private tickHandle: number | null = null;
-  private bgTimerHandle: number | null = null;
+  private tickTimer: number | null = null;
   private onUpdate: ((snap: EngineSnapshot) => void) | null = null;
   private onTrackEnded: (() => void) | null = null;
   private onRemoteAction: ((action: 'play' | 'pause' | 'prev' | 'next' | 'seek', value?: number) => void) | null = null;
   private onTrackResolved: ((trackId: string, audioUrl: string, duration: number) => void) | null = null;
   private hasTriggeredAutoNext = false;
+  private swappingSource = false;
   private loadToken = 0;
   private muted = false;
   private mediaSessionRegistered = false;
+  private lastPositionSyncMs = 0;
 
   constructor() {
     this.decks = [this.createDeck(0), this.createDeck(1)];
     if (typeof document !== 'undefined') {
+      // Ensure audio elements are attached if constructor ran before body existed
+      if (!this.decks[0].audio.isConnected && document.body) {
+        document.body.appendChild(this.decks[0].audio);
+      }
+      if (!this.decks[1].audio.isConnected && document.body) {
+        document.body.appendChild(this.decks[1].audio);
+      }
       document.addEventListener('visibilitychange', () => {
         if (this.playing) {
           this.syncMediaSessionPlaybackState();
-          this.emitState();
+          this.updatePositionState(true);
+          if (!document.hidden) {
+            this.startLoop();
+            this.emitState();
+          }
         }
       });
     }
@@ -138,7 +235,8 @@ export class HymnAudioEngine {
     this.registerMediaSessionHandlers();
   }
 
-  private ensureContext(): AudioContext {
+  /** Lazily initialize Web Audio ONLY when user turns on an ambient mixer slider. */
+  private ensureAmbientContext(): AudioContext {
     enablePlaybackAudioSession();
     if (!this.ctx) {
       const AudioCtx =
@@ -152,7 +250,7 @@ export class HymnAudioEngine {
       this.fadeGain.gain.value = this.sleepMultiplier;
 
       this.analyser = this.ctx.createAnalyser();
-      this.analyser.fftSize = 256;
+      this.analyser.fftSize = 128;
       this.analyser.smoothingTimeConstant = 0.82;
       this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
@@ -171,27 +269,24 @@ export class HymnAudioEngine {
   }
 
   private createDeck(index: 0 | 1): Deck {
-    const audio = new Audio();
-    // NO crossOrigin='anonymous' and NO createMediaElementSource() so Android/iOS
-    // keep streaming natively when the screen locks or app moves to background.
-    audio.preload = 'auto';
-    audio.setAttribute('playsinline', '');
-    audio.setAttribute('webkit-playsinline', '');
+    const audio = createDomAudioElement(`hymn-lab-audio-${index}`);
 
     const deck: Deck = {
       audio,
       objectUrl: null,
       trackId: null,
+      isBlobUrlReusable: false,
       level: 0,
       fadeTimer: null,
     };
 
-    const isActive = () => this.activeDeckIndex === index && this.isNativeTrack(this.currentTrack);
+    const isActive = () => this.activeDeckIndex === index && Boolean(this.currentTrack);
 
     audio.addEventListener('play', () => {
       if (!isActive()) return;
       this.playing = true;
       this.syncMediaSessionPlaybackState();
+      this.startLoop();
       this.emitState();
     });
 
@@ -199,36 +294,46 @@ export class HymnAudioEngine {
       if (!isActive()) return;
       this.playing = true;
       this.buffering = false;
+      this.lastError = null;
       this.syncMediaSessionPlaybackState();
+      this.startLoop();
       this.emitState();
     });
 
     audio.addEventListener('pause', () => {
       if (!isActive()) return;
-      // Ignore pause fired right as track ends or during deck swap
-      if (audio.ended || this.hasTriggeredAutoNext) return;
+      // Ignore synthetic pause events fired while swapping src or right at track end
+      if (this.swappingSource || audio.ended || this.hasTriggeredAutoNext) return;
       this.playing = false;
+      this.stopLoop();
       this.syncMediaSessionPlaybackState();
       this.emitState();
     });
 
     audio.addEventListener('waiting', () => {
-      if (!isActive()) return;
+      if (!isActive() || this.isMoodLoop) return;
       this.buffering = true;
       this.emitState();
     });
 
-    audio.addEventListener('timeupdate', () => {
+    audio.addEventListener('canplay', () => {
       if (!isActive()) return;
-      this.checkAutoAdvance();
-      this.updatePositionState();
-      if (document.hidden) {
+      if (this.buffering) {
+        this.buffering = false;
         this.emitState();
       }
     });
 
-    audio.addEventListener('ended', () => {
+    audio.addEventListener('timeupdate', () => {
       if (!isActive()) return;
+      if (!this.isMoodLoop) {
+        this.checkAutoAdvance();
+      }
+      this.updatePositionState(false);
+    });
+
+    audio.addEventListener('ended', () => {
+      if (!isActive() || this.isMoodLoop) return;
       if (!this.hasTriggeredAutoNext) {
         this.hasTriggeredAutoNext = true;
         this.onTrackEnded?.();
@@ -237,10 +342,11 @@ export class HymnAudioEngine {
 
     audio.addEventListener('error', () => {
       if (!isActive()) return;
-      if (!audio.src) return;
+      if (!audio.getAttribute('src') || this.swappingSource) return;
       this.lastError = 'Could not load this audio stream right now. Try another track or check your connection.';
       this.buffering = false;
       this.playing = false;
+      this.stopLoop();
       this.syncMediaSessionPlaybackState();
       this.emitState();
     });
@@ -248,16 +354,12 @@ export class HymnAudioEngine {
     return deck;
   }
 
-  private isNativeTrack(track: Track | null): boolean {
-    return Boolean(track && track.sourceType !== 'starter' && track.sourceType !== 'metadata-only');
-  }
-
   private applyDeckVolume(deck: Deck) {
     try {
       const target = this.muted ? 0 : Math.max(0, Math.min(1, deck.level * this.volume * this.sleepMultiplier));
       deck.audio.volume = target;
     } catch {
-      // iOS Safari treats HTMLAudioElement.volume as read-only (hardware controlled)
+      // iOS Safari keeps volume hardware-controlled (read-only)
     }
   }
 
@@ -267,7 +369,7 @@ export class HymnAudioEngine {
       deck.fadeTimer = null;
     }
     const clampedTo = Math.max(0, Math.min(1, toLevel));
-    if (durationSec <= 0.08) {
+    if (durationSec <= 0.08 || document.hidden || isLikelyMobile()) {
       deck.level = clampedTo;
       this.applyDeckVolume(deck);
       onComplete?.();
@@ -290,45 +392,18 @@ export class HymnAudioEngine {
     }, 50);
   }
 
-  private startKeepAlive() {
-    try {
-      if (!this.keepAliveAudio) {
-        this.keepAliveUrl = createSilentWavUrl();
-        const a = new Audio(this.keepAliveUrl);
-        a.loop = true;
-        a.preload = 'auto';
-        a.setAttribute('playsinline', '');
-        a.setAttribute('webkit-playsinline', '');
-        a.volume = 0.01;
-        this.keepAliveAudio = a;
-      }
-      this.keepAliveAudio.play().catch(() => {});
-    } catch {
-      // Safe to ignore
-    }
-  }
-
-  private stopKeepAlive() {
-    if (this.keepAliveAudio) {
-      try {
-        this.keepAliveAudio.pause();
-      } catch {
-        // ignore
-      }
-    }
-  }
-
   private cleanupDeckUrl(deck: Deck) {
-    if (deck.objectUrl) {
+    if (deck.objectUrl && !deck.isBlobUrlReusable) {
       URL.revokeObjectURL(deck.objectUrl);
-      deck.objectUrl = null;
     }
+    deck.objectUrl = null;
+    deck.isBlobUrlReusable = false;
   }
 
   private registerMediaSessionHandlers() {
     if (this.mediaSessionRegistered || !('mediaSession' in navigator)) return;
     this.mediaSessionRegistered = true;
-    const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
+    const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
       try {
         navigator.mediaSession.setActionHandler(action, handler);
       } catch {
@@ -342,6 +417,9 @@ export class HymnAudioEngine {
     setHandler('pause', () => {
       if (this.onRemoteAction) this.onRemoteAction('pause');
       else this.pause();
+    });
+    setHandler('stop', () => {
+      this.pause();
     });
     setHandler('previoustrack', () => this.onRemoteAction?.('prev'));
     setHandler('nexttrack', () => this.onRemoteAction?.('next'));
@@ -374,6 +452,7 @@ export class HymnAudioEngine {
 
   private updateMediaSessionMetadata(track: Track) {
     if (!('mediaSession' in navigator)) return;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
@@ -382,11 +461,11 @@ export class HymnAudioEngine {
         artwork: track.artworkUrl
           ? [
               { src: track.artworkUrl, sizes: '480x480', type: 'image/jpeg' },
-              { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+              { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
             ]
           : [
-              { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-              { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+              { src: `${origin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png' },
+              { src: `${origin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png' },
             ],
       });
       this.syncMediaSessionPlaybackState();
@@ -395,8 +474,12 @@ export class HymnAudioEngine {
     }
   }
 
-  private updatePositionState() {
-    if (!('mediaSession' in navigator)) return;
+  private updatePositionState(force: boolean) {
+    if (!('mediaSession' in navigator) || this.isMoodLoop) return;
+    const now = performance.now();
+    if (!force && now - this.lastPositionSyncMs < 1000) return;
+    this.lastPositionSyncMs = now;
+
     const duration = this.getDuration();
     const time = this.getCurrentTime();
     if (duration > 0 && Number.isFinite(duration)) {
@@ -412,56 +495,47 @@ export class HymnAudioEngine {
     }
   }
 
+  /**
+   * 250ms interval ONLY while playing — avoids 60fps full React tree re-renders
+   * so scrolling, sheets, and sliders feel razor-smooth on mobile phones.
+   */
   private startLoop() {
-    if (this.tickHandle === null) {
-      const step = () => {
+    if (this.tickTimer !== null) return;
+    this.tickTimer = window.setInterval(() => {
+      if (!this.playing) {
+        this.stopLoop();
+        return;
+      }
+      if (!document.hidden) {
         this.emitState();
-        this.tickHandle = window.requestAnimationFrame(step);
-      };
-      this.tickHandle = window.requestAnimationFrame(step);
-    }
-    if (this.bgTimerHandle === null) {
-      // Keeps starter mood synths advancing even when screen locks & rAF freezes
-      this.bgTimerHandle = window.setInterval(() => {
-        if (this.playing && document.hidden && !this.isNativeTrack(this.currentTrack)) {
-          this.checkAutoAdvance();
-          this.updatePositionState();
-        }
-      }, 500);
-    }
+      }
+    }, 250);
   }
 
   private stopLoop() {
-    if (this.tickHandle !== null) {
-      window.cancelAnimationFrame(this.tickHandle);
-      this.tickHandle = null;
-    }
-    if (this.bgTimerHandle !== null) {
-      window.clearInterval(this.bgTimerHandle);
-      this.bgTimerHandle = null;
+    if (this.tickTimer !== null) {
+      window.clearInterval(this.tickTimer);
+      this.tickTimer = null;
     }
   }
 
   private checkAutoAdvance(): boolean {
-    if (!this.playing || !this.currentTrack || this.hasTriggeredAutoNext) return false;
+    if (!this.playing || !this.currentTrack || this.hasTriggeredAutoNext || this.isMoodLoop) return false;
     const duration = this.getDuration();
     const time = this.getCurrentTime();
     if (duration <= 4) return false;
 
-    // Only trigger early crossfade lead when tab is visible; when locked let native 'ended' trigger cleanly
+    // On mobile/hidden tabs, let native <audio> 'ended' drive transitions cleanly
+    if (document.hidden || isLikelyMobile()) return false;
+
     const leadSec =
-      !document.hidden && this.crossfadeSec > 0
+      this.crossfadeSec > 0
         ? Math.min(this.crossfadeSec, Math.max(0.5, duration * 0.15))
-        : !document.hidden && this.gapless
+        : this.gapless
           ? 0.18
           : 0;
 
     if (leadSec > 0 && duration - time <= leadSec) {
-      this.hasTriggeredAutoNext = true;
-      this.onTrackEnded?.();
-      return true;
-    }
-    if (time >= duration - 0.15 && !this.isNativeTrack(this.currentTrack)) {
       this.hasTriggeredAutoNext = true;
       this.onTrackEnded?.();
       return true;
@@ -472,7 +546,6 @@ export class HymnAudioEngine {
   private emitState() {
     if (!this.onUpdate) return;
     if (this.checkAutoAdvance()) return;
-    this.updatePositionState();
 
     this.onUpdate({
       currentTime: this.getCurrentTime(),
@@ -481,108 +554,6 @@ export class HymnAudioEngine {
       isBuffering: this.buffering,
       error: this.lastError,
     });
-  }
-
-  private startStarterSynth(moodId: MoodId, startOffsetSec = 0) {
-    const ctx = this.ensureContext();
-    this.stopSynth();
-    this.startKeepAlive();
-
-    const mood = MOOD_MAP[moodId] ?? MOOD_MAP.calm;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.0001;
-    gain.connect(this.masterGain!);
-
-    const masterFilter = ctx.createBiquadFilter();
-    masterFilter.type = 'lowpass';
-    masterFilter.frequency.value = moodId === 'uplift' ? 1450 : moodId === 'focus' ? 1100 : 780;
-    masterFilter.Q.value = 0.7;
-    masterFilter.connect(gain);
-
-    const filterLfo = ctx.createOscillator();
-    const filterLfoGain = ctx.createGain();
-    filterLfo.type = 'sine';
-    filterLfo.frequency.value = 0.055;
-    filterLfoGain.gain.value = 210;
-    filterLfo.connect(filterLfoGain).connect(masterFilter.frequency);
-    filterLfo.start();
-
-    const oscs: OscillatorNode[] = [];
-    const subGains: GainNode[] = [];
-    mood.baseChordHz.forEach((hz, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
-      osc.frequency.value = hz * (idx === 0 ? 0.5 : 1);
-      osc.detune.value = (idx - 1.5) * 4.5;
-
-      const voiceGain = ctx.createGain();
-      voiceGain.gain.value = idx === 0 ? 0.24 : 0.12;
-      osc.connect(voiceGain).connect(masterFilter);
-      osc.start();
-      oscs.push(osc);
-      subGains.push(voiceGain);
-    });
-
-    const beatMs = Math.max(2200, Math.round((60 / mood.defaultBpm) * 4000));
-    let stepIdx = 0;
-    const chimeTimer = window.setInterval(() => {
-      if (!this.ctx || !this.synth || this.synth.paused) return;
-      const now = this.ctx.currentTime;
-      const noteHz = mood.baseChordHz[stepIdx % mood.baseChordHz.length] * (stepIdx % 3 === 0 ? 2 : 1);
-      stepIdx++;
-
-      const bell = this.ctx.createOscillator();
-      const bellGain = this.ctx.createGain();
-      bell.type = 'sine';
-      bell.frequency.setValueAtTime(noteHz, now);
-      bellGain.gain.setValueAtTime(0.0001, now);
-      bellGain.gain.exponentialRampToValueAtTime(0.09, now + 0.14);
-      bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 3.4);
-      bell.connect(bellGain).connect(masterFilter);
-      bell.start(now);
-      bell.stop(now + 3.6);
-    }, beatMs);
-
-    const fadeInTime = Math.max(0.4, Math.min(2.2, this.crossfadeSec > 0 ? this.crossfadeSec * 0.6 : 0.8));
-    gain.gain.linearRampToValueAtTime(0.68, ctx.currentTime + fadeInTime);
-
-    this.synth = {
-      gain,
-      startTimeMs: performance.now(),
-      offsetSec: startOffsetSec,
-      paused: false,
-      cleanup: () => {
-        window.clearInterval(chimeTimer);
-        filterLfo.stop();
-        filterLfo.disconnect();
-        oscs.forEach((o) => {
-          try {
-            o.stop();
-          } catch {
-            // already stopped
-          }
-          o.disconnect();
-        });
-        subGains.forEach((g) => g.disconnect());
-        masterFilter.disconnect();
-        gain.disconnect();
-      },
-    };
-  }
-
-  private stopSynth(fadeSec = 0.25) {
-    if (!this.synth || !this.ctx) return;
-    const old = this.synth;
-    this.synth = null;
-    try {
-      const now = this.ctx.currentTime;
-      old.gain.gain.cancelScheduledValues(now);
-      old.gain.gain.setValueAtTime(Math.max(0.0001, old.gain.gain.value), now);
-      old.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
-    } catch {
-      // ignore
-    }
-    window.setTimeout(() => old.cleanup(), Math.ceil(fadeSec * 1000) + 120);
   }
 
   async playTrack(track: Track, startAtSec = 0, useCrossfade = true) {
@@ -596,27 +567,19 @@ export class HymnAudioEngine {
     this.updateMediaSessionMetadata(track);
     this.emitState();
 
-    const xf = !document.hidden && useCrossfade && this.crossfadeSec > 0 && this.playing ? this.crossfadeSec : 0.15;
+    const isStarter = track.sourceType === 'starter' || track.sourceType === 'metadata-only';
+    this.isMoodLoop = isStarter;
 
-    // 1. Starter & metadata-only moods play synthesized atmosphere + silent keep-alive audio
-    if (track.sourceType === 'starter' || track.sourceType === 'metadata-only') {
-      const currentDeck = this.decks[this.activeDeckIndex];
-      this.fadeOutDeck(currentDeck, xf);
-      this.startStarterSynth((track.starterSynthId as MoodId) || track.mood, startAtSec);
-      this.playing = true;
-      this.buffering = false;
-      this.syncMediaSessionPlaybackState();
-      this.startLoop();
-      this.emitState();
-      return;
-    }
-
-    // 2. Native HTML5 <audio> track (Audius, hearthis.at, Open Archive, local upload, direct URL)
-    this.stopKeepAlive();
     let srcUrl = track.audioUrl ?? '';
     let objectUrl: string | null = null;
+    let isBlobReusable = false;
 
-    if (track.sourceType === 'local' && track.localBlobKey) {
+    if (isStarter) {
+      const moodId = (track.starterSynthId as MoodId) || track.mood;
+      srcUrl = getOrCreateMoodWavUrl(moodId);
+      objectUrl = srcUrl;
+      isBlobReusable = true;
+    } else if (track.sourceType === 'local' && track.localBlobKey) {
       try {
         const blob = await getAudioBlob(track.localBlobKey);
         if (token !== this.loadToken) return;
@@ -624,6 +587,7 @@ export class HymnAudioEngine {
           this.lastError = 'Local audio file not found on this device. Attach it again to play.';
           this.buffering = false;
           this.playing = false;
+          this.stopLoop();
           this.emitState();
           return;
         }
@@ -633,18 +597,18 @@ export class HymnAudioEngine {
         this.lastError = 'Unable to read local audio file from browser vault.';
         this.buffering = false;
         this.playing = false;
+        this.stopLoop();
         this.emitState();
         return;
       }
-    }
-
-    if (track.provider === 'archive' && track.archiveId && !srcUrl) {
+    } else if (track.provider === 'archive' && track.archiveId && !srcUrl) {
       const resolved = await resolveArchiveStream(track.archiveId);
       if (token !== this.loadToken) return;
       if (!resolved) {
         this.lastError = 'Could not locate a playable full-length MP3 for this Open Archive track.';
         this.buffering = false;
         this.playing = false;
+        this.stopLoop();
         this.emitState();
         return;
       }
@@ -656,38 +620,45 @@ export class HymnAudioEngine {
       this.onTrackResolved?.(track.id, resolved.url, resolved.duration);
     }
 
+    // Fallback to mood WAV loop if a track still has no playable URL
     if (!srcUrl) {
-      this.startStarterSynth(track.mood, startAtSec);
-      this.playing = true;
-      this.buffering = false;
-      this.startLoop();
-      this.emitState();
-      return;
+      this.isMoodLoop = true;
+      srcUrl = getOrCreateMoodWavUrl(track.mood);
+      objectUrl = srcUrl;
+      isBlobReusable = true;
     }
 
+    const mobile = isLikelyMobile();
+    const xf =
+      !mobile && !document.hidden && useCrossfade && this.crossfadeSec > 0 && this.playing
+        ? this.crossfadeSec
+        : 0;
+
     const prevDeck = this.decks[this.activeDeckIndex];
-    // On mobile lock-screen / background, reuse the already-blessed active <audio> element
-    // so iOS Safari and Android Chrome keep auto-next playback unlocked across songs.
-    const reuseActiveDeck = document.hidden && Boolean(prevDeck.trackId);
+    // Reuse the single blessed DOM <audio> element on mobile/background so OS lock-screen
+    // playback stays active continuously across track switches.
+    const reuseActiveDeck = mobile || document.hidden;
     const nextIndex: 0 | 1 = reuseActiveDeck ? this.activeDeckIndex : this.activeDeckIndex === 0 ? 1 : 0;
     const nextDeck = this.decks[nextIndex];
 
-    if (this.synth) this.stopSynth(xf);
     if (!reuseActiveDeck && prevDeck.trackId && !prevDeck.audio.paused) {
       this.fadeOutDeck(prevDeck, xf);
     }
 
+    this.swappingSource = true;
     this.cleanupDeckUrl(nextDeck);
     nextDeck.objectUrl = objectUrl;
+    nextDeck.isBlobUrlReusable = isBlobReusable;
     nextDeck.trackId = track.id;
+    nextDeck.audio.loop = this.isMoodLoop;
     nextDeck.audio.src = srcUrl;
+    nextDeck.audio.load();
     nextDeck.level = xf > 0.25 ? 0.05 : 1;
     this.applyDeckVolume(nextDeck);
-
-    // Switch active index BEFORE play() so native events map cleanly
     this.activeDeckIndex = nextIndex;
+    this.swappingSource = false;
 
-    if (startAtSec > 0.2) {
+    if (startAtSec > 0.2 && !this.isMoodLoop) {
       const onMeta = () => {
         try {
           nextDeck.audio.currentTime = Math.max(0, startAtSec);
@@ -702,20 +673,24 @@ export class HymnAudioEngine {
     try {
       await nextDeck.audio.play();
       if (token !== this.loadToken) return;
-      this.crossfading = xf > 0.25;
-      this.rampDeckLevel(nextDeck, 1, Math.max(0.1, xf), () => {
-        this.crossfading = false;
-      });
+      if (xf > 0.25) {
+        this.crossfading = true;
+        this.rampDeckLevel(nextDeck, 1, xf, () => {
+          this.crossfading = false;
+        });
+      }
       this.playing = true;
       this.buffering = false;
       this.syncMediaSessionPlaybackState();
+      this.updatePositionState(true);
       this.startLoop();
       this.emitState();
     } catch {
       if (token !== this.loadToken) return;
-      this.lastError = 'Tap Play again or check your connection — browser paused audio startup.';
+      this.lastError = 'Tap Play again to start audio.';
       this.buffering = false;
       this.playing = false;
+      this.stopLoop();
       this.syncMediaSessionPlaybackState();
       this.emitState();
     }
@@ -723,7 +698,7 @@ export class HymnAudioEngine {
 
   private fadeOutDeck(deck: Deck, fadeSec: number) {
     if (!deck.trackId && deck.audio.paused) return;
-    if (document.hidden || fadeSec <= 0.1) {
+    if (document.hidden || isLikelyMobile() || fadeSec <= 0.1) {
       deck.audio.pause();
       try {
         deck.audio.currentTime = 0;
@@ -745,12 +720,7 @@ export class HymnAudioEngine {
 
   pause() {
     this.playing = false;
-    this.stopKeepAlive();
-    if (this.synth && !this.synth.paused && this.ctx) {
-      this.synth.offsetSec = this.getCurrentTime();
-      this.synth.paused = true;
-      this.synth.gain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.12);
-    }
+    this.stopLoop();
     this.decks[this.activeDeckIndex].audio.pause();
     this.syncMediaSessionPlaybackState();
     this.emitState();
@@ -760,36 +730,26 @@ export class HymnAudioEngine {
     if (!this.currentTrack) return;
     enablePlaybackAudioSession();
     this.restoreSleepFade();
-    this.playing = true;
     this.hasTriggeredAutoNext = false;
 
-    if (!this.isNativeTrack(this.currentTrack)) {
-      this.ensureContext();
-      this.startKeepAlive();
-      if (this.synth && this.ctx) {
-        this.synth.startTimeMs = performance.now();
-        this.synth.paused = false;
-        this.synth.gain.gain.setTargetAtTime(0.68, this.ctx.currentTime, 0.25);
-      } else {
-        this.startStarterSynth(this.currentTrack.mood, this.getCurrentTime());
-      }
-      this.startLoop();
-      this.syncMediaSessionPlaybackState();
-      this.emitState();
+    const deck = this.decks[this.activeDeckIndex];
+    if (!deck.audio.getAttribute('src')) {
+      void this.playTrack(this.currentTrack, 0, false);
       return;
     }
 
-    const deck = this.decks[this.activeDeckIndex];
     deck.level = 1;
     this.applyDeckVolume(deck);
+    this.playing = true;
     deck.audio.play().catch(() => {
       this.playing = false;
       this.lastError = 'Tap Play again to resume audio.';
+      this.stopLoop();
       this.syncMediaSessionPlaybackState();
       this.emitState();
     });
-    this.startLoop();
     this.syncMediaSessionPlaybackState();
+    this.startLoop();
     this.emitState();
   }
 
@@ -798,38 +758,30 @@ export class HymnAudioEngine {
     const clamped = Math.max(0, dur > 0 ? Math.min(dur, timeSec) : timeSec);
     this.hasTriggeredAutoNext = false;
 
-    if (this.synth) {
-      this.synth.offsetSec = clamped;
-      this.synth.startTimeMs = performance.now();
-    }
-    if (this.isNativeTrack(this.currentTrack)) {
-      const deck = this.decks[this.activeDeckIndex];
-      try {
+    const deck = this.decks[this.activeDeckIndex];
+    try {
+      if (this.isMoodLoop) {
+        deck.audio.currentTime = clamped % 12;
+      } else {
         deck.audio.currentTime = clamped;
-      } catch {
-        // ignore if metadata not yet loaded
       }
+    } catch {
+      // ignore if metadata not yet loaded
     }
-    this.updatePositionState();
+    this.updatePositionState(true);
     this.emitState();
   }
 
   getCurrentTime(): number {
     if (!this.currentTrack) return 0;
-    if (!this.isNativeTrack(this.currentTrack)) {
-      if (!this.synth) return 0;
-      if (this.synth.paused) return this.synth.offsetSec;
-      const elapsed = (performance.now() - this.synth.startTimeMs) / 1000;
-      return this.synth.offsetSec + elapsed;
-    }
     const t = this.decks[this.activeDeckIndex].audio.currentTime;
     return Number.isFinite(t) ? t : 0;
   }
 
   getDuration(): number {
     if (!this.currentTrack) return 0;
-    if (!this.isNativeTrack(this.currentTrack)) {
-      return this.currentTrack.duration || 210;
+    if (this.isMoodLoop) {
+      return 12;
     }
     const d = this.decks[this.activeDeckIndex].audio.duration;
     if (Number.isFinite(d) && d > 0) return d;
@@ -865,12 +817,12 @@ export class HymnAudioEngine {
     this.ambientLevels = { ...levels };
     const anyActive = Object.values(levels).some((v) => v > 0.01);
     if (anyActive) {
-      this.ensureContext();
+      this.ensureAmbientContext();
     }
     this.ambient.setLevels(this.ambientLevels);
   }
 
-  /** Smoothly fade master output (both Web Audio + native HTML5 decks) for sleep timer. */
+  /** Smoothly fade master output (native HTML5 decks + optional ambient layers) for sleep timer. */
   fadeOutForSleep(durationSec = 8) {
     if (this.fadeGain && this.ctx) {
       const now = this.ctx.currentTime;
@@ -911,11 +863,10 @@ export class HymnAudioEngine {
     }
   }
 
-  /** Returns normalized frequency energy & 32-band array for the concentric visualizer. */
+  /** Returns normalized frequency energy & 32-band array when ambient synth is active. */
   sampleSpectrum(): { energy: number; bands: number[] } {
     const anyAmbient = Object.values(this.ambientLevels).some((v) => v > 0.05);
-    const hasWebAudioSignal = !this.isNativeTrack(this.currentTrack) || anyAmbient;
-    if (!this.analyser || !this.freqData || (!this.playing && !anyAmbient) || !hasWebAudioSignal) {
+    if (!this.analyser || !this.freqData || !anyAmbient) {
       return { energy: 0, bands: new Array(32).fill(0) };
     }
     this.analyser.getByteFrequencyData(this.freqData);
@@ -940,12 +891,6 @@ export class HymnAudioEngine {
 
   dispose() {
     this.stopLoop();
-    this.stopSynth(0.05);
-    this.stopKeepAlive();
-    if (this.keepAliveUrl) {
-      URL.revokeObjectURL(this.keepAliveUrl);
-      this.keepAliveUrl = null;
-    }
     if (this.sleepFadeTimer !== null) {
       window.clearInterval(this.sleepFadeTimer);
       this.sleepFadeTimer = null;
@@ -955,6 +900,9 @@ export class HymnAudioEngine {
       if (d.fadeTimer !== null) window.clearInterval(d.fadeTimer);
       d.audio.pause();
       this.cleanupDeckUrl(d);
+      if (d.audio.parentNode) {
+        d.audio.parentNode.removeChild(d.audio);
+      }
     });
     if (this.ctx) {
       this.ctx.close().catch(() => {});

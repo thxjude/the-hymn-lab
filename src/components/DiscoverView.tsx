@@ -26,6 +26,7 @@ interface Props {
   isOnline: boolean;
   currentTrackId: string | null;
   isPlaying: boolean;
+  isBuffering?: boolean;
   savedTrackIds: Set<string>;
   onPlayTrack: (track: Track, list: Track[]) => void;
   onTogglePlay: () => void;
@@ -66,6 +67,7 @@ export function DiscoverView({
   isOnline,
   currentTrackId,
   isPlaying,
+  isBuffering = false,
   savedTrackIds,
   onPlayTrack,
   onTogglePlay,
@@ -263,7 +265,7 @@ export function DiscoverView({
 
           {/* Live Autofill Suggestions Dropdown */}
           {dropdownOpen && suggestions.length > 0 && (
-            <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-xl bg-[#121216] border border-white/12 shadow-2xl overflow-hidden divide-y divide-white/6">
+            <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 max-h-[50dvh] overflow-y-auto rounded-xl bg-[#121216] border border-white/12 shadow-2xl divide-y divide-white/6">
               {suggestions.map((sug, idx) => {
                 const highlighted = idx === highlightIdx;
                 const Icon =
@@ -298,7 +300,7 @@ export function DiscoverView({
           )}
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#121216] border border-white/8 overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#121216] border border-white/8 overflow-x-auto no-scrollbar">
           {([
             ['all', 'All Sources'],
             ['audius', 'Audius'],
@@ -312,7 +314,7 @@ export function DiscoverView({
                 setPage(1);
                 setProvider(id);
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 provider === id
                   ? 'bg-[#1A1A20] text-[#F4F4F6]'
                   : 'text-[#9494A0] hover:text-[#F4F4F6]'
@@ -326,7 +328,7 @@ export function DiscoverView({
 
       {/* Presets + Quick Searches */}
       <div className="space-y-2.5">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
           {DISCOVER_PRESETS.map((p) => (
             <button
               key={p.id}
@@ -335,7 +337,7 @@ export function DiscoverView({
                 setSearchInput('');
                 resetAndQuery('', p.id);
               }}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 preset === p.id && !submittedQuery
                   ? 'bg-[#E6D5B8] text-[#0A0A0C]'
                   : 'bg-[#121216] border border-white/10 text-[#9494A0] hover:text-[#F4F4F6]'
@@ -346,7 +348,7 @@ export function DiscoverView({
           ))}
         </div>
 
-        <div className="flex items-center gap-2.5 text-xs text-[#9494A0] overflow-x-auto pb-1">
+        <div className="flex items-center gap-3 text-xs text-[#9494A0] overflow-x-auto no-scrollbar pb-0.5">
           <span className="shrink-0">Try:</span>
           {QUICK_SEARCHES.map((term) => (
             <button
@@ -412,7 +414,7 @@ export function DiscoverView({
                     <span
                       className={`absolute inset-0 rounded-lg bg-black/55 flex items-center justify-center transition-opacity ${
                         active ? 'opacity-100 text-[#E6D5B8]' : 'opacity-0 group-hover:opacity-100 text-[#F4F4F6]'
-                      }`}
+                      } ${active && isBuffering ? 'animate-pulse' : ''}`}
                     >
                       {active && isPlaying ? <Pause width={17} height={17} /> : <Play width={17} height={17} />}
                     </span>
@@ -438,8 +440,8 @@ export function DiscoverView({
                     </div>
                   </div>
                 </button>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="font-mono tabular-nums text-xs text-[#9494A0]">
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="font-mono tabular-nums text-[11px] text-[#9494A0] hidden xs:inline">
                     {track.duration > 0 ? formatTime(track.duration) : 'Full'}
                   </span>
                   <button
@@ -447,13 +449,13 @@ export function DiscoverView({
                     onClick={() => onSaveTrack(track)}
                     title={saved ? 'Saved in Library' : 'Save to Library'}
                     aria-label={saved ? 'Saved in Library' : `Save ${track.title} to Library`}
-                    className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                    className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors active:scale-95 cursor-pointer ${
                       saved
                         ? 'border-[#E6D5B8]/40 text-[#E6D5B8] bg-[#E6D5B8]/10'
                         : 'border-white/10 text-[#9494A0] hover:text-[#F4F4F6] hover:border-white/25'
                     }`}
                   >
-                    {saved ? <Check width={15} height={15} /> : <Plus width={15} height={15} />}
+                    {saved ? <Check width={16} height={16} /> : <Plus width={16} height={16} />}
                   </button>
                 </div>
               </div>
