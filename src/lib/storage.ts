@@ -1,14 +1,14 @@
 import { PlayerSettings, Playlist, Track } from '../types/music';
 import { ZERO_AMBIENT } from './ambientEngine';
-import { DEFAULT_PLAYLISTS, STARTER_TRACKS } from './moods';
 
 const KEYS = {
   tracks: 'hymnlab_tracks_v1',
   playlists: 'hymnlab_playlists_v1',
   settings: 'hymnlab_settings_v1',
-  cachedCloudPlaylists: 'hymnlab_cloud_cache_v1',
   displayName: 'hymnlab_display_name_v1',
 };
+
+const LEGACY_MOCK_PLAYLIST_IDS = new Set(['pl-late-night', 'pl-deep-focus', 'pl-vespers']);
 
 export const DEFAULT_SETTINGS: PlayerSettings = {
   volume: 0.85,
@@ -17,21 +17,18 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   repeatMode: 'all',
   shuffleEnabled: false,
   ambientLevels: { ...ZERO_AMBIENT },
-  autoAmbientWithMood: true,
+  autoAmbientWithMood: false,
 };
 
 export function loadTracks(): Track[] {
   try {
     const raw = localStorage.getItem(KEYS.tracks);
-    if (!raw) return STARTER_TRACKS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as Track[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return STARTER_TRACKS;
-    // Always keep starter tracks available so instant play never disappears
-    const existingIds = new Set(parsed.map((t) => t.id));
-    const missingStarters = STARTER_TRACKS.filter((s) => !existingIds.has(s.id));
-    return [...parsed, ...missingStarters];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((t) => t && !t.id.startsWith('starter-') && t.sourceType !== 'starter');
   } catch {
-    return STARTER_TRACKS;
+    return [];
   }
 }
 
@@ -46,11 +43,19 @@ export function saveTracks(tracks: Track[]) {
 export function loadPlaylists(): Playlist[] {
   try {
     const raw = localStorage.getItem(KEYS.playlists);
-    if (!raw) return DEFAULT_PLAYLISTS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw) as Playlist[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_PLAYLISTS;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p) => p && !LEGACY_MOCK_PLAYLIST_IDS.has(p.id))
+      .map((p) => ({
+        ...p,
+        trackIds: Array.isArray(p.trackIds)
+          ? p.trackIds.filter((id) => typeof id === 'string' && !id.startsWith('starter-'))
+          : [],
+      }));
   } catch {
-    return DEFAULT_PLAYLISTS;
+    return [];
   }
 }
 
@@ -93,21 +98,4 @@ export function loadDisplayName(): string {
 
 export function saveDisplayName(name: string) {
   localStorage.setItem(KEYS.displayName, name.trim().slice(0, 40));
-}
-
-export function loadCachedCloudPlaylists(): Playlist[] {
-  try {
-    const raw = localStorage.getItem(KEYS.cachedCloudPlaylists);
-    return raw ? (JSON.parse(raw) as Playlist[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveCachedCloudPlaylists(playlists: Playlist[]) {
-  try {
-    localStorage.setItem(KEYS.cachedCloudPlaylists, JSON.stringify(playlists));
-  } catch {
-    // Ignore
-  }
 }

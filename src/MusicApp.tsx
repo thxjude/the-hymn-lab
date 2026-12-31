@@ -39,7 +39,7 @@ import { audioEngine } from './lib/audioEngine';
 import { deleteAudioBlob, getVaultUsageBytes, probeAudioDuration, saveAudioBlob } from './lib/audioDb';
 import { capsuleToTracksAndPlaylist, decodeCapsuleFromHash } from './lib/capsule';
 import { formatTime } from './lib/lrc';
-import { resolveArchiveStream } from './lib/musicProviders';
+import { resolveArchiveStream, searchAudius } from './lib/musicProviders';
 import { enrichBatchFromMusicBrainz, enrichTrackFromMusicBrainz } from './lib/musicBrainz';
 import {
   loadPlaylists,
@@ -107,7 +107,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
     setView(initialView);
   }, [initialView]);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'local' | 'url' | 'starter'>('all');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'local' | 'url'>('all');
   const [moodFilter, setMoodFilter] = useState<MoodId | 'all'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -117,7 +117,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(tracks[0]?.duration ?? 12);
+  const [duration, setDuration] = useState(tracks[0]?.duration ?? 0);
   const [muted, setMuted] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
@@ -769,10 +769,6 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
   };
 
   const handleDeleteTrack = async (track: Track) => {
-    if (track.sourceType === 'starter') {
-      notify('Starter mood tracks stay available for instant playback.');
-      return;
-    }
     if (track.localBlobKey) {
       await deleteAudioBlob(track.localBlobKey).catch(() => {});
       refreshVaultUsage();
@@ -835,14 +831,36 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
     setSettings((prev) => ({ ...prev, ambientLevels: next }));
   };
 
-  const playMoodSession = (moodId: MoodId) => {
-    const matching = tracks.filter((t) => t.mood === moodId);
-    const pool = matching.length > 0 ? matching : tracks;
-    if (pool.length === 0) return;
-    const preset = MOOD_MAP[moodId].ambientPreset;
-    setSettings((prev) => ({ ...prev, ambientLevels: preset }));
-    playTrackNow(pool[0], { nextQueueIds: pool.map((t) => t.id) });
-    notify(`Playing ${MOOD_MAP[moodId].label} mood with matched ambience.`);
+  const playMoodSession = async (moodId: MoodId) => {
+    const moodDef = MOOD_MAP[moodId];
+    const matching = tracks.filter((t) => t.mood === moodId && (t.audioUrl || t.localBlobKey));
+    if (matching.length > 0) {
+      playTrackNow(matching[0], { nextQueueIds: matching.map((t) => t.id), applyMoodAmbient: true });
+      notify(`Playing ${moodDef.label} from your Library.`);
+      return;
+    }
+    if (!isOnline) {
+      notify(`No offline ${moodDef.label} tracks saved yet. Upload audio to listen offline.`);
+      return;
+    }
+    notify(`Loading live ${moodDef.label} tracks…`);
+    try {
+      const liveTracks = await searchAudius(`${moodDef.label} music`, 20, 1);
+      if (liveTracks.length > 0) {
+        setTracks((prev) => {
+          const seen = new Set(prev.map((x) => x.id));
+          const fresh = liveTracks.filter((x) => !seen.has(x.id));
+          return [...prev, ...fresh];
+        });
+        playTrackNow(liveTracks[0], { nextQueueIds: liveTracks.map((t) => t.id), applyMoodAmbient: true });
+        notify(`Streaming ${moodDef.label} via Audius.`);
+        return;
+      }
+    } catch {
+      // fall through to Discover view
+    }
+    setView('discover');
+    notify(`No tracks found right now — search ${moodDef.label} in Discover.`);
   };
 
   const playPlaylist = (pl: Playlist) => {
@@ -961,7 +979,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
       >
         {!isOnline && (
           <div className="mb-6 rounded-xl border border-amber-400/20 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100">
-            Offline mode active — playing from your device vault, starter moods, and cached shell.
+            Offline mode active — playing from your device vault and cached shell.
           </div>
         )}
 
@@ -1022,7 +1040,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                 <div>
                   <h2 className="text-xl font-semibold text-[#F4F4F6]">Explore by Mood</h2>
                   <p className="mt-1 text-xs text-[#9494A0]">
-                    Tap any mood to begin a synthesized atmosphere paired with matching ambient layers.
+                    Tap any mood to play matching tracks from your library or stream live via Audius.
                   </p>
                 </div>
               </div>
@@ -1277,7 +1295,7 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                   <p className="mt-1 text-xs text-[#9494A0]">
                     {selectedPlaylist
                       ? selectedPlaylist.description
-                      : 'Local uploads, full-length streams, imported playlists, and starter moods.'}
+                      : 'Your uploaded audio files, saved streams, and imported playlists.'}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1323,7 +1341,6 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                     ['all', 'All'],
                     ['local', 'Uploaded'],
                     ['url', 'Streams'],
-                    ['starter', 'Starters'],
                   ] as const).map(([id, label]) => (
                     <button
                       key={id}
@@ -1368,14 +1385,23 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
               {visibleTracks.length === 0 ? (
                 <div className="rounded-xl border border-white/8 bg-[#121216]/50 p-10 text-center space-y-3">
                   <MusicDoubleNote width={26} height={26} className="mx-auto text-[#9494A0]" />
-                  <p className="text-sm text-[#9494A0]">No tracks match this filter yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => setImportOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium cursor-pointer"
-                  >
-                    Add Audio or Import Playlist
-                  </button>
+                  <p className="text-sm text-[#9494A0]">No tracks in this view yet.</p>
+                  <div className="flex items-center justify-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setView('discover')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#E6D5B8] text-[#0A0A0C] text-xs font-medium cursor-pointer"
+                    >
+                      Discover Songs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#121216] border border-white/10 text-[#F4F4F6] text-xs font-medium cursor-pointer"
+                    >
+                      Upload Audio
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="divide-y divide-white/6 border-y border-white/8">
@@ -1417,20 +1443,20 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                               {t.sourceType === 'local'
                                 ? ' · Device'
                                 : t.sourceType === 'url'
-                                  ? t.provider === 'archive'
-                                    ? ' · Open Archive'
-                                    : t.provider === 'radio'
-                                      ? ' · Live Radio'
-                                      : t.provider === 'jamendo'
-                                        ? ' · Jamendo'
-                                        : t.provider === 'hearthis'
-                                          ? ' · hearthis.at'
-                                          : t.provider === 'audius'
-                                            ? ' · Audius'
-                                            : ' · Stream'
-                                  : t.sourceType === 'metadata-only'
-                                    ? ' · Mood Synth'
-                                    : ''}
+                                    ? t.provider === 'archive'
+                                      ? ' · Open Archive'
+                                      : t.provider === 'youtube'
+                                        ? ' · YouTube Music'
+                                        : t.provider === 'radio'
+                                          ? ' · Live Radio'
+                                          : t.provider === 'hearthis'
+                                            ? ' · hearthis.at'
+                                            : t.provider === 'audius'
+                                              ? ' · Audius'
+                                              : ' · Stream'
+                                    : t.sourceType === 'metadata-only'
+                                      ? ' · Needs audio'
+                                      : ''}
                             </div>
                           </div>
                         </button>
@@ -1453,16 +1479,14 @@ export function MusicApp({ onBackToWebsite, initialView = 'moods' }: MusicAppPro
                               <Sparks width={15} height={15} />
                             </button>
                           )}
-                          {t.sourceType !== 'starter' && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteTrack(t)}
-                              aria-label={`Remove ${t.title}`}
-                              className="p-1.5 text-[#9494A0]/70 hover:text-rose-300 cursor-pointer"
-                            >
-                              <Trash width={15} height={15} />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTrack(t)}
+                            aria-label={`Remove ${t.title}`}
+                            className="p-1.5 text-[#9494A0]/70 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash width={15} height={15} />
+                          </button>
                         </div>
                       </div>
                     );

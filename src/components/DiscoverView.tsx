@@ -18,7 +18,6 @@ import {
   discoverFullTracks,
   DiscoverPreset,
   fetchSearchSuggestions,
-  isJamendoConfigured,
   ProviderFilter,
   SearchSuggestion,
 } from '../lib/musicProviders';
@@ -328,7 +327,6 @@ export function DiscoverView({
             ['radio', 'Live Radio'],
             ['hearthis', 'hearthis.at'],
             ['archive', 'Open Archive'],
-            ...(isJamendoConfigured ? ([['jamendo', 'Jamendo']] as Array<[ProviderFilter, string]>) : []),
           ] as Array<[ProviderFilter, string]>).map(([id, label]) => (
             <button
               key={id}
@@ -496,11 +494,9 @@ export function DiscoverView({
                           ? 'YouTube Music'
                           : track.provider === 'radio'
                             ? 'Live Radio'
-                            : track.provider === 'jamendo'
-                              ? 'Jamendo'
-                              : track.provider === 'hearthis'
-                                ? 'hearthis.at'
-                                : 'Audius'}
+                            : track.provider === 'hearthis'
+                              ? 'hearthis.at'
+                              : 'Audius'}
                     </div>
                   </div>
                 </button>

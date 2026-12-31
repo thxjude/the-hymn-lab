@@ -99,7 +99,7 @@ export function ImportShareModal({
           title: title.slice(0, 120) || 'Untitled Audio',
           artist: artist.slice(0, 120),
           album: 'Device Vault',
-          duration: duration || 210,
+          duration: duration || 0,
           mood: defaultMood,
           sourceType: 'local',
           localBlobKey: key,
@@ -431,7 +431,7 @@ export function ImportShareModal({
                   Import from Spotify, Apple Music, YouTube Music, or local M3U
                 </h3>
                 <p className="mt-1 text-xs text-[#9494A0] max-w-md mx-auto">
-                  Upload any <span className="text-[#F4F4F6]/80">.m3u, .m3u8, .csv, or .json</span> playlist export. Tracks without direct URLs play inside their matched mood atmosphere until you attach audio.
+                  Upload any <span className="text-[#F4F4F6]/80">.m3u, .m3u8, .csv, or .json</span> playlist export. Tracks without direct audio URLs are saved as metadata until you attach a file or stream link.
                 </p>
                 <input
                   ref={playlistInputRef}

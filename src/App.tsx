@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LandingWebsite } from './components/LandingWebsite';
-import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import { MusicApp } from './MusicApp';
 import { AppView } from './types/music';
 
@@ -76,7 +75,6 @@ export default function App() {
       ) : (
         <LandingWebsite onLaunchApp={launchApp} onLaunchStudio={launchStudio} />
       )}
-      <PWAUpdatePrompt />
     </>
   );
 }

@@ -8,19 +8,15 @@ import { isYouTubeConfigured, searchYouTubeMusic } from './youtubeMusic';
  * 2. hearthis.at Public API — Full-length MP3 streams & mixes (20/page + page pagination)
  * 3. Internet Archive Audio — Broad open-license/public-domain MP3 library (24/page + page pagination)
  * 4. Radio Browser Public API — Live 24/7 HTTPS Tamil, English, Lo-Fi & Devotional streams
- * 5. Optional Jamendo v3 API — Enabled automatically if user sets VITE_JAMENDO_CLIENT_ID
- * 6. Optional YouTube Data API v3 — Enabled automatically if user sets VITE_YOUTUBE_API_KEY
+ * 5. Optional YouTube Data API v3 — Enabled automatically if user sets VITE_YOUTUBE_API_KEY
  */
 
 const AUDIUS_BASE = 'https://api.audius.co';
 const AUDIUS_APP = 'thehymnlab';
 const HEARTHIS_BASE = 'https://api-v2.hearthis.at';
 const RADIO_BASE = 'https://de1.api.radio-browser.info/json/stations/search';
-const JAMENDO_CLIENT_ID = (import.meta.env.VITE_JAMENDO_CLIENT_ID as string | undefined)?.trim() || '';
 
-export const isJamendoConfigured = Boolean(JAMENDO_CLIENT_ID);
-
-export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'jamendo' | 'youtube';
+export type ProviderFilter = 'all' | 'audius' | 'hearthis' | 'archive' | 'radio' | 'youtube';
 export type DiscoverPreset =
   | 'trending'
   | 'tamil'
@@ -309,64 +305,6 @@ export async function searchRadioStations(
     });
 }
 
-interface JamendoTrackRaw {
-  id?: string;
-  name?: string;
-  artist_name?: string;
-  album_name?: string;
-  duration?: number;
-  audio?: string;
-  image?: string;
-}
-
-export async function searchJamendo(
-  query: string,
-  limit = 20,
-  page = 1,
-  signal?: AbortSignal,
-): Promise<Track[]> {
-  if (!JAMENDO_CLIENT_ID) return [];
-  const offset = Math.max(0, (page - 1) * limit);
-  const params = new URLSearchParams({
-    client_id: JAMENDO_CLIENT_ID,
-    format: 'json',
-    limit: String(limit),
-    offset: String(offset),
-    audioformat: 'mp32',
-    order: query.trim() ? 'relevance' : 'popularity_total',
-  });
-  if (query.trim()) params.set('search', query.trim());
-
-  const res = await fetch(`https://api.jamendo.com/v3.0/tracks/?${params.toString()}`, { signal });
-  if (!res.ok) throw new Error(`Jamendo request failed (${res.status})`);
-  const json = (await res.json()) as {
-    headers?: { status?: string };
-    results?: JamendoTrackRaw[];
-  };
-  if (json.headers?.status !== 'success' || !Array.isArray(json.results)) return [];
-
-  const now = Date.now();
-  return json.results
-    .filter((t) => t.id && t.name && t.audio)
-    .map((t, idx) => {
-      const mood = mapProviderMood(undefined, undefined, `${t.name ?? ''} ${t.album_name ?? ''}`);
-      return {
-        id: `jam-${t.id}`,
-        title: String(t.name).slice(0, 120),
-        artist: String(t.artist_name || 'Jamendo Artist').slice(0, 120),
-        album: String(t.album_name || 'Jamendo').slice(0, 120),
-        duration: Math.max(0, Math.round(Number(t.duration || 0))),
-        mood,
-        sourceType: 'url' as const,
-        audioUrl: t.audio!,
-        artworkUrl: t.image || undefined,
-        coverColor: MOOD_MAP[mood].surfaceTint.replace('0.14', '1'),
-        provider: 'jamendo' as const,
-        addedAt: now + idx,
-      };
-    });
-}
-
 /** Resolve the first full-length playable MP3 file from an Internet Archive item. */
 export async function resolveArchiveStream(
   identifier: string,
@@ -524,10 +462,6 @@ export async function discoverFullTracks(opts: {
   if (opts.provider === 'all' || opts.provider === 'archive') {
     tasks.push(searchArchiveAudio(opts.archiveQuery ?? opts.query, 20, page, opts.signal));
     names.push('Open Archive');
-  }
-  if (isJamendoConfigured && (opts.provider === 'all' || opts.provider === 'jamendo')) {
-    tasks.push(searchJamendo(opts.query, 20, page, opts.signal));
-    names.push('Jamendo');
   }
   if (isYouTubeConfigured && page === 1 && (opts.provider === 'all' || opts.provider === 'youtube')) {
     tasks.push(searchYouTubeMusic(opts.query, 16, opts.signal));
